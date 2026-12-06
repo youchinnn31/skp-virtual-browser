@@ -17,7 +17,7 @@
     "lint": "eslint src/**/*.ts",
     "format:check": "prettier . --check",
     "fix": "prettier . --write",
-    "dev": "node dist/server/index.js"
+    "dev": "npm run build-server && node dist/server/index.js"
   },
   "repository": {
     "type": "git",
