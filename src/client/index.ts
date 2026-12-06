@@ -1,4 +1,8 @@
-console.info("Client entry loaded. Document state:", document.readyState);
+import type {CanvasKit,Surface} from "canvaskit-wasm";
+type Preview={
+  canvasKit:CanvasKit;
+  surface:Surface;
+};
 const receiveButton = document.getElementById("receive-button");
 const drawButton = document.getElementById("draw-button");
 const status = document.getElementById("status");
@@ -10,7 +14,14 @@ if (
   throw new Error("SKPプレビューに必要なHTML要素が見つかりません");
 }
 
-async function initializePreview(): Promise<void> {
+let preview: Preview|null=null;
+let savedBuffer: ArrayBuffer | null = null;
+
+function updateDrawButton(button: HTMLButtonElement):void{
+  button.disabled=preview===null||savedBuffer===null;
+}
+
+async function initializePreview(): Promise<Preview> {
   const canvasKit=  await CanvasKitInit({
     locateFile: (file) => `/canvasKit/${file}`,
   });
@@ -22,20 +33,18 @@ async function initializePreview(): Promise<void> {
   const canvas=surface.getCanvas();
   canvas.clear(canvasKit.BLUE);
   surface.flush();
+  return {canvasKit,surface};
 }
 
-void initializePreview().catch((error:Error) =>{
-  console.log("Canvasの初期化に失敗しました",error);
-})
-
-let savedBuffer: ArrayBuffer | null = null;
 receiveButton.addEventListener("click", async () => {
-  drawButton.disabled = true;
+  savedBuffer=null;
   receiveButton.disabled = true;
+  updateDrawButton(drawButton);
   status.textContent = "受信中";
 
   try {
-    const response = await fetch("/fixtures/red_line.skp");
+    //const response = await fetch("/fixtures/red_line.skp");
+    const response = await fetch("/fixtures/layer_0.skp");
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
@@ -51,16 +60,36 @@ receiveButton.addEventListener("click", async () => {
     status.textContent = `受信失敗(${message})`;
   } finally {
     receiveButton.disabled = false;
+    updateDrawButton(drawButton);
   }
 });
 
-function drawFromBuffer(buffer: ArrayBuffer): string {
-  return `描画完了(${buffer.byteLength}バイト)`;
+function drawFromBuffer(preview:Preview,buffer: ArrayBuffer): string {
+  const canvasKit=preview.canvasKit;
+  const surface=preview.surface;
+  const deserializedBuffer=canvasKit.MakePicture(buffer);
+  if(deserializedBuffer===null) {
+    return "SKPのデシリアライズに失敗しました";
+  }
+  const canvas=surface.getCanvas();
+  canvas.clear(canvasKit.WHITE);
+  canvas.drawPicture(deserializedBuffer);
+  surface.flush();
+  deserializedBuffer.delete();
+  return "SKP復元成功";
 }
 
 drawButton.addEventListener("click", () => {
-  if (savedBuffer === null) return;
-  status.textContent = drawFromBuffer(savedBuffer);
+  if (savedBuffer === null||preview===null) return;
+  status.textContent = drawFromBuffer(preview,savedBuffer);
 });
 
+void initializePreview()
+  .then((initializePreview)=>{
+    preview=initializePreview;
+    updateDrawButton(drawButton);
+  })
+  .catch((error)=>{
+    console.error("CanvasKitの初期化に失敗しました",error);
+});
 export {};
