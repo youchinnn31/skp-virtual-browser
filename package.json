@@ -8,8 +8,13 @@
   },
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
+    "build-client": "npx tsc -p src/client/tsconfig.client.json",
     "build-server": "npx tsc -p src/server/tsconfig.server.json",
-    "build": "npx tsc -p src/client/tsconfig.client.json && npx tsc -p src/server/tsconfig.server.json"
+    "build": "npm run build-client && npm run build-server",
+    "typecheck-server": "tsc -p src/client/tsconfig.client.json --noEmit",
+    "typecheck-client": "tsc -p src/server/tsconfig.server.json --noEmit",
+    "typecheck":"npm run typecheck-server && npm run typecheck-client",
+    "dev": "node dist/server/index.js"
   },
   "repository": {
     "type": "git",
