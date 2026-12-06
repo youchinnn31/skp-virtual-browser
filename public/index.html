@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>SKPプレビュー</title>
   </head>
+  <script src="/canvasKit/canvaskit.js"></script>
   <script type="module" src="/client/index.js" defer></script>
   <body>
     <main>
@@ -12,6 +13,7 @@
       <button id="receive-button" type="button">受信して保存</button>
       <button id="draw-button" type="button" disabled>バッファから描画</button>
       <p id="status" role="status">未受信</p>
+      <canvas id="preview-canvas" width=300 height=300> </canvas>
     </main>
   </body>
 </html>

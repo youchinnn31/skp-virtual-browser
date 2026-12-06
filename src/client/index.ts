@@ -9,6 +9,25 @@ if (
 ) {
   throw new Error("SKPプレビューに必要なHTML要素が見つかりません");
 }
+
+async function initializePreview(): Promise<void> {
+  const canvasKit=  await CanvasKitInit({
+    locateFile: (file) => `/canvasKit/${file}`,
+  });
+
+  const surface=canvasKit.MakeCanvasSurface("preview-canvas");
+  if(!surface){
+    throw new Error("CanvasKitのサーフェースを作成できませんでした")
+  }
+  const canvas=surface.getCanvas();
+  canvas.clear(canvasKit.BLUE);
+  surface.flush();
+}
+
+void initializePreview().catch((error:Error) =>{
+  console.log("Canvasの初期化に失敗しました",error);
+})
+
 let savedBuffer: ArrayBuffer | null = null;
 receiveButton.addEventListener("click", async () => {
   drawButton.disabled = true;
