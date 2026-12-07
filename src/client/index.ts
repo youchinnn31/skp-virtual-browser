@@ -1,6 +1,6 @@
-import type { CanvasKit, Surface } from "canvaskit-wasm";
+import type { Surface } from "canvaskit-wasm";
 type Preview = {
-  canvasKit: CanvasKit;
+  canvasKit: PatchedCanvasKit;
   surface: Surface;
 };
 const receiveButton = document.getElementById("receive-button");
@@ -19,7 +19,7 @@ let savedBuffer: ArrayBuffer | null = null;
 let savedFonts: Uint8Array[]|null=null;
 
 function updateDrawButton(button: HTMLButtonElement): void {
-  button.disabled = preview === null || savedBuffer === null;
+  button.disabled = preview === null || savedBuffer === null || savedFonts === null;
 }
 
 async function initializePreview(): Promise<Preview> {
@@ -49,18 +49,6 @@ receiveButton.addEventListener("click", async () => {
   status.textContent = "受信中";
 
   try {
-    //const response = await fetch("/fixtures/red_line.skp");
-    const response = await fetch("/fixtures/yahoo/layer_0.skp");
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    const buffer: ArrayBuffer = await response.arrayBuffer();
-    if (buffer.byteLength === 0) {
-      throw new Error("skpファイルが空です");
-    }
-    savedBuffer = buffer;
-    status.textContent = `受信完了(${buffer.byteLength}バイト)`;
-
     //フォントの取得
     if(savedFonts===null){
       savedFonts=await Promise.all(
@@ -69,16 +57,27 @@ receiveButton.addEventListener("click", async () => {
           if(!response.ok){
             throw new Error(`フォントを取得できませんでした(HTTP &{response.status})`);
           }
-          const fontBuffer:ArrayBuffer|null=await response.arrayBuffer();
-          if(fontBuffer===null){
+          const fontBuffer:ArrayBuffer=await response.arrayBuffer();
+          if(fontBuffer.byteLength===0){
             throw new Error("フォントが空です");
           }
           return new Uint8Array(fontBuffer);
         })
       )
     }   
+    //const response = await fetch("/fixtures/red_line.skp");
+    //const response = await fetch("/fixtures/yahoo/layer_0.skp");
+    const response = await fetch("/fixtures/yahoo/layer_0_nofont.skp");
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const buffer: ArrayBuffer = await response.arrayBuffer();
+    if (buffer.byteLength === 0) {
+      throw new Error("skpファイルが空です");
+    }
+    status.textContent = `受信完了(${buffer.byteLength}バイト)`;
+    savedBuffer = buffer;
 
-    drawButton.disabled = false;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     status.textContent = `受信失敗(${message})`;
@@ -88,9 +87,10 @@ receiveButton.addEventListener("click", async () => {
   }
 });
 
-function drawFromBuffer(preview: Preview, buffer: ArrayBuffer): string {
+function drawFromBuffer(preview: Preview, buffer: ArrayBuffer,fonts:Uint8Array[]): string {
   const canvasKit = preview.canvasKit;
   const surface = preview.surface;
+  canvasKit.SetPictureFonts(fonts); 
   const deserializedBuffer = canvasKit.MakePicture(buffer);
   if (deserializedBuffer === null) {
     return "SKPのデシリアライズに失敗しました";
@@ -104,8 +104,8 @@ function drawFromBuffer(preview: Preview, buffer: ArrayBuffer): string {
 }
 
 drawButton.addEventListener("click", () => {
-  if (savedBuffer === null || preview === null) return;
-  status.textContent = drawFromBuffer(preview, savedBuffer);
+  if (savedBuffer === null || preview === null || savedFonts === null) return;
+  status.textContent = drawFromBuffer(preview, savedBuffer,savedFonts);
 });
 
 void initializePreview()
