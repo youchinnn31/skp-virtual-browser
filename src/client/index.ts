@@ -23,15 +23,18 @@ function updateDrawButton(button: HTMLButtonElement): void {
     preview === null || savedBuffer === null || savedFonts === null;
 }
 
+//CanvasKitの初期化
 async function initializePreview(): Promise<Preview> {
   const canvasKit = await CanvasKitInit({
-    locateFile: (file) => `/canvaskit-patched/${file}`,
+    //WASMの取得
+    locateFile: (file) => `/canvaskit-self-webgl/${file}`,
   });
 
   const surface = canvasKit.MakeCanvasSurface("preview-canvas");
   if (!surface) {
     throw new Error("CanvasKitのサーフェースを作成できませんでした");
   }
+  console.info("CanvasKit GPU:", surface.reportBackendTypeIsGPU());
   const canvas = surface.getCanvas();
   canvas.clear(canvasKit.BLUE);
   surface.flush();
