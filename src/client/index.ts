@@ -44,7 +44,7 @@ receiveButton.addEventListener("click", async () => {
 
   try {
     //const response = await fetch("/fixtures/red_line.skp");
-    const response = await fetch("/fixtures/layer_0.skp");
+    const response = await fetch("/fixtures/yahoo/layer_0.skp");
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
