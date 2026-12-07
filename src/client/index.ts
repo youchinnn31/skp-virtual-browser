@@ -16,6 +16,7 @@ if (
 
 let preview: Preview | null = null;
 let savedBuffer: ArrayBuffer | null = null;
+let savedFonts: Uint8Array[]|null=null;
 
 function updateDrawButton(button: HTMLButtonElement): void {
   button.disabled = preview === null || savedBuffer === null;
@@ -23,7 +24,7 @@ function updateDrawButton(button: HTMLButtonElement): void {
 
 async function initializePreview(): Promise<Preview> {
   const canvasKit = await CanvasKitInit({
-    locateFile: (file) => `/canvasKit/${file}`,
+    locateFile: (file) => `/canvaskit-patched/${file}`,
   });
 
   const surface = canvasKit.MakeCanvasSurface("preview-canvas");
@@ -35,6 +36,11 @@ async function initializePreview(): Promise<Preview> {
   surface.flush();
   return { canvasKit, surface };
 }
+
+const fontUrls=[
+  "/fixtures/yahoo/NotoSansCJK-Regular.ttc",
+  "/fixtures/yahoo/NotoSansCJK-Bold.ttc",
+];
 
 receiveButton.addEventListener("click", async () => {
   savedBuffer = null;
@@ -54,6 +60,24 @@ receiveButton.addEventListener("click", async () => {
     }
     savedBuffer = buffer;
     status.textContent = `受信完了(${buffer.byteLength}バイト)`;
+
+    //フォントの取得
+    if(savedFonts===null){
+      savedFonts=await Promise.all(
+        fontUrls.map(async (url)=>{
+          const response=await fetch(url);
+          if(!response.ok){
+            throw new Error(`フォントを取得できませんでした(HTTP &{response.status})`);
+          }
+          const fontBuffer:ArrayBuffer|null=await response.arrayBuffer();
+          if(fontBuffer===null){
+            throw new Error("フォントが空です");
+          }
+          return new Uint8Array(fontBuffer);
+        })
+      )
+    }   
+
     drawButton.disabled = false;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
