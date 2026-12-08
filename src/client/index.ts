@@ -2,13 +2,16 @@ import type { Surface } from "canvaskit-wasm";
 type Preview = {
   canvasKit: PatchedCanvasKit;
   surface: Surface;
+  fontsRegistered: boolean;
 };
 const receiveButton = document.getElementById("receive-button");
 const drawButton = document.getElementById("draw-button");
+const deleteButton = document.getElementById("delete-button");
 const status = document.getElementById("status");
 if (
   !(receiveButton instanceof HTMLButtonElement) ||
   !(drawButton instanceof HTMLButtonElement) ||
+  !(deleteButton instanceof HTMLButtonElement) ||
   !status
 ) {
   throw new Error("SKPプレビューに必要なHTML要素が見つかりません");
@@ -38,7 +41,7 @@ async function initializePreview(): Promise<Preview> {
   const canvas = surface.getCanvas();
   canvas.clear(canvasKit.BLUE);
   surface.flush();
-  return { canvasKit, surface };
+  return { canvasKit, surface, fontsRegistered: false };
 }
 
 const fontUrls = [
@@ -99,7 +102,10 @@ function drawFromBuffer(
 ): string {
   const canvasKit = preview.canvasKit;
   const surface = preview.surface;
-  canvasKit.SetPictureFonts(fonts);
+  if (!preview.fontsRegistered) {
+    canvasKit.SetPictureFonts(fonts);
+    preview.fontsRegistered = true;
+  }
   const deserializedBuffer = canvasKit.MakePicture(buffer);
   if (deserializedBuffer === null) {
     return "SKPのデシリアライズに失敗しました";
@@ -115,6 +121,20 @@ function drawFromBuffer(
 drawButton.addEventListener("click", () => {
   if (savedBuffer === null || preview === null || savedFonts === null) return;
   status.textContent = drawFromBuffer(preview, savedBuffer, savedFonts);
+});
+
+function deleteSurface(preview: Preview): string {
+  const canvasKit = preview.canvasKit;
+  const surface = preview.surface;
+  const canvas = surface.getCanvas();
+  canvas.clear(canvasKit.WHITE);
+  surface.flush();
+  return "画面リフレッシュ";
+}
+
+deleteButton.addEventListener("click", () => {
+  if (preview === null) return;
+  status.textContent = deleteSurface(preview);
 });
 
 void initializePreview()
