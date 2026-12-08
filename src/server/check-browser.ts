@@ -20,7 +20,7 @@ if (BRAVE_PATH !== undefined && SKP_OUTPUT_PATH !== undefined) {
       height: 844,
       isMobile: true,
     });
-    await page.goto("https://example.com/", {
+    await page.goto("https://yahoo.com/", {
       waitUntil: "domcontentloaded",
     });
     //Brave内で第一引数の関数が第二引数を受け取り実行する
@@ -40,8 +40,6 @@ if (BRAVE_PATH !== undefined && SKP_OUTPUT_PATH !== undefined) {
     await page.screenshot({
       path: `${SKP_OUTPUT_PATH}/screenshot.png`,
     });
-    const message = await page.content();
-    console.log(message);
   } catch (error) {
     console.error(error);
   } finally {

@@ -76,7 +76,7 @@ receiveButton.addEventListener("click", async () => {
     }
     //const response = await fetch("/fixtures/red_line.skp");
     //const response = await fetch("/fixtures/yahoo/layer_0.skp");
-    const response = await fetch("/fixtures/yahoo/layer_0_nofont.skp");
+    const response = await fetch("/fixtures/yahoo2/layer_0.skp");
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
