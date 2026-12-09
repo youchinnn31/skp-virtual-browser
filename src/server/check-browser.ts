@@ -39,7 +39,7 @@ if (BRAVE_PATH !== undefined && SKP_OUTPUT_PATH !== undefined) {
     }, SKP_OUTPUT_PATH);
     await page.screenshot({
       path: `${SKP_OUTPUT_PATH}/screenshot.png`,
-      fullPage:true,
+      fullPage: true,
     });
   } catch (error) {
     console.error(error);
