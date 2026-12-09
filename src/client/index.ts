@@ -190,13 +190,16 @@ function drawFromBuffer(
       return "SKPのデシリアライズに失敗しました";
     }
     //レイヤーごとに一時的に別の領域で描画する
-    canvas.saveLayer();
+    canvas.save();
     canvas.translate(
       layer.screenSpaceTransform[12],
       layer.screenSpaceTransform[13],
     );
+    canvas.clipRect(layer.bounds, canvasKit.ClipOp.Intersect, false);
+    canvas.saveLayer();
     canvas.drawPicture(deserializedBuffer);
     //一つのキャンバスに合成
+    canvas.restore();
     canvas.restore();
     //不要なSKPの削除
     deserializedBuffer.delete();
