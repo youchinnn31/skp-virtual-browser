@@ -1,1 +1,19 @@
-{"coordinateSpace":"device-viewport","deviceScaleFactor":1.0,"layers":[{"bounds":[0.0,0.0,390.0,898.0],"file":"layer_0.skp","layerId":"12","screenSpaceTransform":[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0],"sizeBytes":20255390.0}],"matrixOrder":"column-major","producer":"gpuBenchmarking.printToSkPicture","schemaVersion":1}
+{
+  "coordinateSpace": "device-viewport",
+  "deviceScaleFactor": 1.0,
+  "layers": [
+    {
+      "bounds": [0.0, 0.0, 390.0, 898.0],
+      "file": "layer_0.skp",
+      "layerId": "12",
+      "screenSpaceTransform": [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0
+      ],
+      "sizeBytes": 20255390.0
+    }
+  ],
+  "matrixOrder": "column-major",
+  "producer": "gpuBenchmarking.printToSkPicture",
+  "schemaVersion": 1
+}
