@@ -4,6 +4,45 @@ type Preview = {
   surface: Surface;
   fontsRegistered: boolean;
 };
+//一つのレイヤー情報の型定義
+type Layer = {
+  bounds: number[];
+  file: string;
+  layerId: string;
+  screenSpaceTransform: number[];
+  sizeBytes: number;
+};
+//オブジェクトがLayer型かどうか
+//layerを受け取り、関数内がtrueならLayer型として扱う
+function isLayer(layer: unknown): layer is Layer {
+  return (
+    typeof layer === "object" &&
+    layer !== null &&
+    "bounds" in layer &&
+    Array.isArray(layer.bounds) &&
+    layer.bounds.every((bound) => typeof bound === "number") &&
+    "file" in layer &&
+    typeof layer.file === "string" &&
+    "layerId" in layer &&
+    typeof layer.layerId === "string" &&
+    "screenSpaceTransform" in layer &&
+    Array.isArray(layer.screenSpaceTransform) &&
+    layer.screenSpaceTransform.every((value) => typeof value === "number") &&
+    "sizeBytes" in layer &&
+    typeof layer.sizeBytes === "number"
+  );
+}
+//受け取ったjsonにlayers[]があるかどうか
+//jsonの型がわからないのでunknown型
+function hasLayers(data: unknown): data is { layers: unknown[] } {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "layers" in data &&
+    Array.isArray(data.layers) &&
+    data.layers.length !== 0
+  );
+}
 const receiveButton = document.getElementById("receive-button");
 const drawButton = document.getElementById("draw-button");
 const deleteButton = document.getElementById("delete-button");
@@ -18,12 +57,12 @@ if (
 }
 
 let preview: Preview | null = null;
-let savedBuffer: ArrayBuffer | null = null;
 let savedFonts: Uint8Array[] | null = null;
-
+let savedBuffers: ArrayBuffer[] | null = null;
+let savedLayers: Layer[] | null = null;
 function updateDrawButton(button: HTMLButtonElement): void {
   button.disabled =
-    preview === null || savedBuffer === null || savedFonts === null;
+    preview === null || savedBuffers === null || savedFonts === null;
 }
 
 //CanvasKitの初期化
@@ -50,7 +89,8 @@ const fontUrls = [
 ];
 
 receiveButton.addEventListener("click", async () => {
-  savedBuffer = null;
+  savedBuffers = null;
+  savedLayers = null;
   receiveButton.disabled = true;
   updateDrawButton(drawButton);
   status.textContent = "受信中";
@@ -76,16 +116,35 @@ receiveButton.addEventListener("click", async () => {
     }
     //const response = await fetch("/fixtures/red_line.skp");
     //const response = await fetch("/fixtures/yahoo/layer_0.skp");
-    const response = await fetch("/fixtures/yahoo3/layer_0.skp");
+    //const response = await fetch("/fixtures/yahoo3/layer_0.skp");
+    const response = await fetch("/fixtures/yahoo3/skp-layer-map.json");
+
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
-    const buffer: ArrayBuffer = await response.arrayBuffer();
-    if (buffer.byteLength === 0) {
-      throw new Error("skpファイルが空です");
+
+    const layerMap: unknown = await response.json();
+    if (!hasLayers(layerMap) || !layerMap.layers.every(isLayer)) {
+      throw new Error("レイヤー情報が正しくありません");
     }
-    status.textContent = `受信完了(${buffer.byteLength}バイト)`;
-    savedBuffer = buffer;
+    const layers = layerMap.layers;
+    const buffers = await Promise.all(
+      layers.map(async (layer) => {
+        const file = layer.file;
+        const layerFile = await fetch(`/fixtures/yahoo3/${file}`);
+        if (!layerFile.ok) {
+          throw new Error(`${file}の取得に失敗しました`);
+        }
+        const buffer: ArrayBuffer = await layerFile.arrayBuffer();
+        if (buffer.byteLength === 0) {
+          throw new Error(`${file}が空です`);
+        }
+        return buffer;
+      }),
+    );
+    savedLayers = layers;
+    savedBuffers = buffers;
+    status.textContent = `${savedLayers.length}レイヤー受信完了`;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     status.textContent = `受信失敗(${message})`;
@@ -97,30 +156,67 @@ receiveButton.addEventListener("click", async () => {
 
 function drawFromBuffer(
   preview: Preview,
-  buffer: ArrayBuffer,
+  buffers: ArrayBuffer[],
   fonts: Uint8Array[],
+  layers: Layer[],
 ): string {
   const canvasKit = preview.canvasKit;
   const surface = preview.surface;
   if (!preview.fontsRegistered) {
+    //フォントの登録
+    //組み込み関数
     canvasKit.SetPictureFonts(fonts);
     preview.fontsRegistered = true;
   }
-  const deserializedBuffer = canvasKit.MakePicture(buffer);
-  if (deserializedBuffer === null) {
-    return "SKPのデシリアライズに失敗しました";
-  }
   const canvas = surface.getCanvas();
   canvas.clear(canvasKit.WHITE);
-  canvas.drawPicture(deserializedBuffer);
+  let count = 0;
+  buffers.forEach((buffer) => {
+    const layer = layers[count];
+    if (layer === undefined) return `layer_${count}のレイヤーが未定義です`;
+    //レイヤーごとの座標の平行移動
+    if (
+      layer.screenSpaceTransform[12] === undefined ||
+      layer.screenSpaceTransform[13] === undefined
+    )
+      return `${layer.file}の移動座標がありません`;
+    //SKPファイルのデシリアライズ
+    const deserializedBuffer = canvasKit.MakePicture(buffer);
+    if (deserializedBuffer === null) {
+      return "SKPのデシリアライズに失敗しました";
+    }
+    //レイヤーごとに一時的に別の領域で描画する
+    canvas.saveLayer();
+    canvas.translate(
+      layer.screenSpaceTransform[12],
+      layer.screenSpaceTransform[13],
+    );
+    canvas.drawPicture(deserializedBuffer);
+    //一つのキャンバスに合成
+    canvas.restore();
+    //不要なSKPの削除
+    deserializedBuffer.delete();
+    count++;
+  });
+  //最終的なCanvasへの書き出し
   surface.flush();
-  deserializedBuffer.delete();
   return "SKP復元成功";
 }
 
 drawButton.addEventListener("click", () => {
-  if (savedBuffer === null || preview === null || savedFonts === null) return;
-  status.textContent = drawFromBuffer(preview, savedBuffer, savedFonts);
+  if (
+    savedBuffers === null ||
+    preview === null ||
+    savedFonts === null ||
+    savedLayers === null
+  )
+    return;
+  status.textContent = drawFromBuffer(
+    preview,
+    savedBuffers,
+    savedFonts,
+    savedLayers,
+  );
 });
 
 function deleteSurface(preview: Preview): string {
