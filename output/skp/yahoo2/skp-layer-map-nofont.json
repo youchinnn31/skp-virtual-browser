@@ -1,0 +1,59 @@
+{
+  "coordinateSpace": "device-viewport",
+  "deviceScaleFactor": 1,
+  "layers": [
+    {
+      "bounds": [0, 0, 1010, 2186],
+      "file": "layer_0_nofont.skp",
+      "layerId": "13",
+      "screenSpaceTransform": [
+        0.3861386179924011, 0, 0, 0, 0, 0.3861386179924011, 0, 0, 0, 0, 1, 0, 0,
+        0, 0, 1
+      ],
+      "sizeBytes": 288578
+    },
+    {
+      "bounds": [0, 0, 9, 12],
+      "file": "layer_1_nofont.skp",
+      "layerId": "15",
+      "screenSpaceTransform": [
+        0.3861386179924011, 0, 0, 0, 0, 0.3861386179924011, 0, 0, 0, 0, 1, 0,
+        376.0989990234375, 222.4158477783203, 0, 1
+      ],
+      "sizeBytes": 513
+    },
+    {
+      "bounds": [0, 0, 9, 9],
+      "file": "layer_2_nofont.skp",
+      "layerId": "16",
+      "screenSpaceTransform": [
+        0.3861386179924011, 0, 0, 0, 0, 0.3861386179924011, 0, 0, 0, 0, 1, 0,
+        324.7425842285156, 292.30694580078125, 0, 1
+      ],
+      "sizeBytes": 513
+    },
+    {
+      "bounds": [0, 0, 9, 6],
+      "file": "layer_3_nofont.skp",
+      "layerId": "14",
+      "screenSpaceTransform": [
+        0.3861386179924011, 0, 0, 0, 0, 0.3861386179924011, 0, 0, 0, 0, 1, 0,
+        244.03961181640625, 43.633663177490234, 0, 1
+      ],
+      "sizeBytes": 513
+    },
+    {
+      "bounds": [0, 0, 200, 182],
+      "file": "layer_4_nofont.skp",
+      "layerId": "17",
+      "screenSpaceTransform": [
+        0.3861386179924011, 0, 0, 0, 0, 0.3861386179924011, 0, 0, 0, 0, 1, 0,
+        310.8415832519531, -5.019802093505859, 0, 1
+      ],
+      "sizeBytes": 6265
+    }
+  ],
+  "matrixOrder": "column-major",
+  "producer": "gpuBenchmarking.printToSkPicture",
+  "schemaVersion": 1
+}

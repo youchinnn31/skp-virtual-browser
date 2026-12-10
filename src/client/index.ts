@@ -117,9 +117,9 @@ receiveButton.addEventListener("click", async () => {
     //const response = await fetch("/fixtures/red_line.skp");
     //const response = await fetch("/fixtures/yahoo/layer_0.skp");
     //const response = await fetch("/fixtures/yahoo3/layer_0.skp");
-    
+
     //レイヤー情報の取得
-    const response = await fetch("/fixtures/yahoo3/skp-layer-map.json");
+    const response = await fetch("/fixtures/yahoo4/skp-layer-map-nofont.json");
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
@@ -134,7 +134,8 @@ receiveButton.addEventListener("click", async () => {
     const buffers = await Promise.all(
       layers.map(async (layer) => {
         const file = layer.file;
-        const layerFile = await fetch(`/fixtures/yahoo3/${file}`);
+        //レイヤー情報に書かれているSKPファイルの取得
+        const layerFile = await fetch(`/fixtures/yahoo4/${file}`);
         if (!layerFile.ok) {
           throw new Error(`${file}の取得に失敗しました`);
         }
