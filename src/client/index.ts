@@ -184,6 +184,10 @@ function drawFromBuffer(
       layer.screenSpaceTransform[13] === undefined
     )
       return `${layer.file}の移動座標がありません`;
+    const scaleX = layer.screenSpaceTransform[0];
+    const scaleY = layer.screenSpaceTransform[5];
+    if (scaleX === undefined || scaleY === undefined)
+      return `${layer.file}の拡大縮小率がありません`;
     //SKPファイルのデシリアライズ
     const deserializedBuffer = canvasKit.MakePicture(buffer);
     if (deserializedBuffer === null) {
@@ -195,6 +199,7 @@ function drawFromBuffer(
       layer.screenSpaceTransform[12],
       layer.screenSpaceTransform[13],
     );
+    canvas.scale(scaleX, scaleY);
     canvas.clipRect(layer.bounds, canvasKit.ClipOp.Intersect, false);
     canvas.saveLayer();
     canvas.drawPicture(deserializedBuffer);
