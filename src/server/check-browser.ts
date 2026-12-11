@@ -4,8 +4,7 @@ const BRAVE_PATH = process.env.BRAVE_PATH;
 const SKP_OUTPUT_PATH = process.env.SKP_OUTPUT_PATH;
 if (
   BRAVE_PATH !== undefined &&
-  SKP_OUTPUT_PATH !== undefined &&
-  SKP_STRIP_FONT_BIN !== undefined
+  SKP_OUTPUT_PATH !== undefined
 ) {
   const browser = await puppeteer.launch({
     //Braveの実行ファイルへのパスを指定
