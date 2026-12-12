@@ -27,19 +27,19 @@ if (
       waitUntil: "load",
     });
     //Brave内で第一引数の関数が第二引数を受け取り実行する
-    await page.evaluate((path) => {
+    await page.evaluate((path,viewport_only) => {
       //Brave内でwindowオブジェクトを取得。as typeofはTS側での型付け(サーバ側でのTS実行に必要,Brave側の実行には関係ない)
       const browserWindow = window as typeof window & {
         chrome: {
-          //gpuBenchmarking以降は非標準のため、windowオブジェクトの型に結びつける
+          //gpuBenchmarking以降の関数定義は非標準のため、windowオブジェクトの型に関数定義を結びつけることで、windowオブジェクトのメソッドとして使えるようにする
           gpuBenchmarking: {
-            printToSkPicture: (path: string) => void;
+            printToSkPicture: (path: string,viewport_only: boolean) => void;
           };
         };
       };
       //SKPファイルの抽出
-      browserWindow.chrome.gpuBenchmarking.printToSkPicture(path);
-    }, SKP_OUTPUT_PATH);
+      browserWindow.chrome.gpuBenchmarking.printToSkPicture(path,viewport_only);
+    }, SKP_OUTPUT_PATH,true);
     await page.screenshot({
       path: `${SKP_OUTPUT_PATH}/screenshot.png`,
       fullPage: true,
