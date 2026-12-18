@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SKPプレビュー</title>
+  </head>
+  <!-- <script src="/canvasKit/canvaskit.js"></script> -->
+  <script src="/canvaskit-self-webgl/canvaskit.js"></script>
+  <script type="module" src="/client/index.js" defer></script>
+  <body>
+    <main>
+      <h1>SKPプレビュー</h1>
+      <button id="receive-button" type="button">受信して保存</button>
+      <button id="draw-button" type="button" disabled>バッファから描画</button>
+      <button id="delete-button" type="button">Canvasをリセットする</button>
+      <p id="status" role="status">未受信</p>
+      <canvas id="preview-canvas" width="390" height="7994"> </canvas>
+    </main>
+  </body>
+</html>
