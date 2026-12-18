@@ -118,6 +118,13 @@ receiveButton.addEventListener("click", async () => {
     //const response = await fetch("/fixtures/yahoo/layer_0.skp");
     //const response = await fetch("/fixtures/yahoo3/layer_0.skp");
 
+    //const response = await fetch("/fixtures/yahoo4/layers.tar.zst");
+    //if (!response.ok) {
+     // throw new Error(`HTTP ${response.status}`);
+    //}
+
+
+
     //レイヤー情報の取得
     const response = await fetch("/fixtures/yahoo4/skp-layer-map.json");
 
