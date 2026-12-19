@@ -72,8 +72,10 @@ async function initializePreview(): Promise<Preview> {
     //WASMの取得
     locateFile: (file) => `/canvaskit-self-webgl/${file}`,
   });
-
+  //GPU描画
   const surface = canvasKit.MakeCanvasSurface("preview-canvas");
+  //CPU描画
+  //const surface = canvasKit.MakeSWCanvasSurface("preview-canvas");
   if (!surface) {
     throw new Error("CanvasKitのサーフェースを作成できませんでした");
   }
