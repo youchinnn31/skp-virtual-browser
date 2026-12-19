@@ -91,6 +91,73 @@ const fontUrls = [
   "/fixtures/yahoo/NotoSansCJK-Bold.ttc",
 ];
 
+async function receiveSkpArchive(): Promise<ArrayBuffer> {
+  //URLオブジェクトの作成
+  //現在のURLと連結
+  const url = new URL("/ws/skp", window.location.href);
+  url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  //urlへの接続を確立
+  const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  let timeout: number | undefined;
+
+  try {
+    return await new Promise<ArrayBuffer>((resolve, reject) => {
+      timeout = window.setTimeout(() => {
+        reject(new Error("SKPの受信がタイムアウトしました"));
+      }, 15_000);
+
+      //コネクション
+      ws.addEventListener("open", () => {
+        //SKP要求メッセージを送信
+        ws.send(JSON.stringify({ action: "get-skp" }));
+      }, { once: true });
+
+      //データの受け取り時
+      ws.addEventListener("message", (event) => {
+        //SKPの受信
+        if (event.data instanceof ArrayBuffer) {
+          resolve(event.data);
+          return;
+        }
+
+        //エラーメッセージの受け取り
+        try {
+          const response: unknown = JSON.parse(String(event.data));
+          if (
+            typeof response === "object" &&
+            response !== null &&
+            "message" in response &&
+            typeof response.message === "string"
+          ) {
+            reject(new Error(response.message));
+            return;
+          }
+        } catch {
+          reject(new Error("サーバーの応答をJSONとして読み取れませんでした"));
+          return;
+        }
+
+        reject(new Error("サーバーから不正な応答を受信しました"));
+      }, { once: true });
+
+      //接続がエラーによって閉じられた場合
+      ws.addEventListener("error", () => {
+        reject(new Error("WebSocket接続に失敗しました"));
+      }, { once: true });
+
+      //接続が閉じられた場合
+      ws.addEventListener("close", () => {
+        reject(new Error("SKPの受信前にWebSocketが切断されました"));
+      }, { once: true });
+    });
+  } finally {
+    window.clearTimeout(timeout);
+    //接続を閉じる
+    ws.close();
+  }
+}
+
 receiveButton.addEventListener("click", async () => {
   savedBuffers = null;
   savedLayers = null;
@@ -117,24 +184,8 @@ receiveButton.addEventListener("click", async () => {
         }),
       );
     }
-    //const response = await fetch("/fixtures/red_line.skp");
-    //const response = await fetch("/fixtures/yahoo/layer_0.skp");
-    //const response = await fetch("/fixtures/yahoo3/layer_0.skp");
-
-    //const response = await fetch("/fixtures/yahoo4/layers.tar.zst");
-    //if (!response.ok) {
-     // throw new Error(`HTTP ${response.status}`);
-    //}
-
-    //レイヤー情報の取得
-    //Response オブジェクト
-    const response = await fetch("/fixtures/yahoo4/layers.tar.zst");
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const zstdFile = await response.arrayBuffer();
+    const zstdFile = await receiveSkpArchive();
+    console.log(`WebSocket受信 ${zstdFile.byteLength} B`);
     const tar = await decompressZstd(zstdFile);
 
     const files=readTarFiles(tar);
