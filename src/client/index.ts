@@ -1,4 +1,5 @@
 import type { Surface } from "canvaskit-wasm";
+import {decompressZstd,readTarFiles} from "./skp-archive.js";
 type Preview = {
   canvasKit: PatchedCanvasKit;
   surface: Surface;
@@ -71,8 +72,10 @@ async function initializePreview(): Promise<Preview> {
     //WASMの取得
     locateFile: (file) => `/canvaskit-self-webgl/${file}`,
   });
-
+  //GPU描画
   const surface = canvasKit.MakeCanvasSurface("preview-canvas");
+  //CPU描画
+  //const surface = canvasKit.MakeSWCanvasSurface("preview-canvas");
   if (!surface) {
     throw new Error("CanvasKitのサーフェースを作成できませんでした");
   }
@@ -123,36 +126,40 @@ receiveButton.addEventListener("click", async () => {
      // throw new Error(`HTTP ${response.status}`);
     //}
 
-
-
     //レイヤー情報の取得
-    const response = await fetch("/fixtures/yahoo4/skp-layer-map.json");
+    //Response オブジェクト
+    const response = await fetch("/fixtures/yahoo4/layers.tar.zst");
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
 
-    const layerMap: unknown = await response.json();
+    const zstdFile = await response.arrayBuffer();
+    const tar = await decompressZstd(zstdFile);
+
+    const files=readTarFiles(tar);
+
+    const manifest=files.get("skp-layer-map.json");
+    if(!manifest){
+      throw new Error("マニフェストが見つかりません");
+    }
+    const layerMap: unknown = JSON.parse(new TextDecoder().decode(manifest));
+
     if (!hasLayers(layerMap) || !layerMap.layers.every(isLayer)) {
       throw new Error("レイヤー情報が正しくありません");
     }
     const layers = layerMap.layers;
     //複数SKPファイルの取得
-    const buffers = await Promise.all(
-      layers.map(async (layer) => {
-        const file = layer.file;
-        //レイヤー情報に書かれているSKPファイルの取得
-        const layerFile = await fetch(`/fixtures/yahoo4/${file}`);
-        if (!layerFile.ok) {
-          throw new Error(`${file}の取得に失敗しました`);
-        }
-        const buffer: ArrayBuffer = await layerFile.arrayBuffer();
-        if (buffer.byteLength === 0) {
-          throw new Error(`${file}が空です`);
-        }
-        return buffer;
-      }),
-    );
+    const buffers = layers.map(({file,sizeBytes}) => {
+      //各SKPバッファの取得
+      const bytes=files.get(file);
+      if (!bytes||bytes.byteLength === 0||bytes.byteLength!==sizeBytes) {
+        throw new Error(`${file}が空です`);
+      }
+      //bytesはtarの一部分のポインタを指しているため、新しくオブジェクトを作成する
+      return new Uint8Array(bytes).buffer;
+    });
+    
     savedLayers = layers;
     savedBuffers = buffers;
     status.textContent = `${savedLayers.length}レイヤー受信完了`;
