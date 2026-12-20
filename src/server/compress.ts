@@ -3,8 +3,8 @@ import { createWriteStream } from "node:fs";
 import { readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createZstdCompress, constants } from "node:zlib";
-import {spawn} from "node:child_process";
-import {pipeline} from "node:stream/promises";
+import { spawn } from "node:child_process";
+import { pipeline } from "node:stream/promises";
 //一つのレイヤー情報の型定義
 type Layer = {
   bounds: number[];
@@ -60,15 +60,19 @@ export async function compressSkp(outputDirectory: string): Promise<string> {
       [constants.ZSTD_c_compressionLevel]: 3,
     },
   });
-  const tar = spawn("tar", [
-    "-cf",
-    "-",
-    "-C",
-    outputDirectory,
-    "--",
-    manifestName,
-    ...layerMap.layers.map((layer) => layer.file),
-  ], { stdio: ["ignore", "pipe", "inherit"] });
+  const tar = spawn(
+    "tar",
+    [
+      "-cf",
+      "-",
+      "-C",
+      outputDirectory,
+      "--",
+      manifestName,
+      ...layerMap.layers.map((layer) => layer.file),
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
   const tarFinished = new Promise<void>((resolve, reject) => {
     tar.once("error", reject);
     tar.once("close", (code, signal) => {

@@ -1,11 +1,13 @@
 // node_modules/@bokuweb/zstd-wasm/dist/web/zstd.js
-var __awaiter = function(thisArg, _arguments, P, generator) {
+var __awaiter = function (thisArg, _arguments, P, generator) {
   function adopt(value) {
-    return value instanceof P ? value : new P(function(resolve) {
-      resolve(value);
-    });
+    return value instanceof P
+      ? value
+      : new P(function (resolve) {
+          resolve(value);
+        });
   }
-  return new (P || (P = Promise))(function(resolve, reject) {
+  return new (P || (P = Promise))(function (resolve, reject) {
     function fulfilled(value) {
       try {
         step(generator.next(value));
@@ -21,26 +23,38 @@ var __awaiter = function(thisArg, _arguments, P, generator) {
       }
     }
     function step(result) {
-      result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected);
+      result.done
+        ? resolve(result.value)
+        : adopt(result.value).then(fulfilled, rejected);
     }
     step((generator = generator.apply(thisArg, _arguments || [])).next());
   });
 };
 var createZstdModule = (() => {
   var _a, _b;
-  var _scriptName = (_b = (_a = globalThis.document) === null || _a === void 0 ? void 0 : _a.currentScript) === null || _b === void 0 ? void 0 : _b.src;
-  return function() {
+  var _scriptName =
+    (_b =
+      (_a = globalThis.document) === null || _a === void 0
+        ? void 0
+        : _a.currentScript) === null || _b === void 0
+      ? void 0
+      : _b.src;
+  return function () {
     return __awaiter(this, arguments, void 0, function* (moduleArg = {}) {
       var _a2, _b2;
       var Module2 = moduleArg;
       var ENVIRONMENT_IS_WEB = !!globalThis.window;
       var ENVIRONMENT_IS_WORKER = !!globalThis.WorkerGlobalScope;
-      ((_b2 = (_a2 = globalThis.process) === null || _a2 === void 0 ? void 0 : _a2.versions) === null || _b2 === void 0 ? void 0 : _b2.node) && globalThis.process;
+      ((_b2 =
+        (_a2 = globalThis.process) === null || _a2 === void 0
+          ? void 0
+          : _a2.versions) === null || _b2 === void 0
+        ? void 0
+        : _b2.node) && globalThis.process;
       var quit_ = (status, toThrow) => {
         throw toThrow;
       };
-      if (ENVIRONMENT_IS_WORKER)
-        _scriptName = self.location.href;
+      if (ENVIRONMENT_IS_WORKER) _scriptName = self.location.href;
       var scriptDirectory = "";
       function locateFile(path) {
         return scriptDirectory + path;
@@ -49,8 +63,7 @@ var createZstdModule = (() => {
       if (ENVIRONMENT_IS_WEB || ENVIRONMENT_IS_WORKER) {
         try {
           scriptDirectory = new URL(".", _scriptName).href;
-        } catch (_c) {
-        }
+        } catch (_c) {}
         if (ENVIRONMENT_IS_WORKER)
           readBinary = (url) => {
             var xhr = new XMLHttpRequest();
@@ -59,12 +72,12 @@ var createZstdModule = (() => {
             xhr.send(null);
             return new Uint8Array(xhr.response);
           };
-        readAsync = (url) => __awaiter(this, void 0, void 0, function* () {
-          var response = yield fetch(url, { credentials: "same-origin" });
-          if (response.ok)
-            return response.arrayBuffer();
-          throw new Error(response.status + " : " + response.url);
-        });
+        readAsync = (url) =>
+          __awaiter(this, void 0, void 0, function* () {
+            var response = yield fetch(url, { credentials: "same-origin" });
+            if (response.ok) return response.arrayBuffer();
+            throw new Error(response.status + " : " + response.url);
+          });
       }
       console.log.bind(console);
       var err = console.error.bind(console);
@@ -76,20 +89,23 @@ var createZstdModule = (() => {
       }
       function updateMemoryViews() {
         var _a3;
-        if ((_a3 = HEAP8 === null || HEAP8 === void 0 ? void 0 : HEAP8.buffer) === null || _a3 === void 0 ? void 0 : _a3.resizable)
+        if (
+          (_a3 = HEAP8 === null || HEAP8 === void 0 ? void 0 : HEAP8.buffer) ===
+            null || _a3 === void 0
+            ? void 0
+            : _a3.resizable
+        )
           return;
         var b = getMemoryBuffer();
         Module2["HEAP8"] = HEAP8 = new Int8Array(b);
         Module2["HEAPU8"] = HEAPU8 = new Uint8Array(b);
       }
-      function preRun() {
-      }
+      function preRun() {}
       function initRuntime() {
         0;
         wasmExports["g"]();
       }
-      function postRun() {
-      }
+      function postRun() {}
       function abort(what) {
         what = `Aborted(${what})`;
         err(what);
@@ -104,8 +120,7 @@ var createZstdModule = (() => {
       function getBinarySync(file) {
         if (file == wasmBinaryFile && wasmBinary)
           return new Uint8Array(wasmBinary);
-        if (readBinary)
-          return readBinary(file);
+        if (readBinary) return readBinary(file);
         throw "both async and sync fetching of the wasm failed";
       }
       function getWasmBinary(binaryFile) {
@@ -113,8 +128,7 @@ var createZstdModule = (() => {
           if (!wasmBinary)
             try {
               return yield readAsync(binaryFile);
-            } catch (_a3) {
-            }
+            } catch (_a3) {}
           return getBinarySync(binaryFile);
         });
       }
@@ -135,7 +149,10 @@ var createZstdModule = (() => {
           if (!binary)
             try {
               var response = fetch(binaryFile, { credentials: "same-origin" });
-              var instantiationResult = yield WebAssembly.instantiateStreaming(response, imports);
+              var instantiationResult = yield WebAssembly.instantiateStreaming(
+                response,
+                imports,
+              );
               return instantiationResult;
             } catch (reason) {
               err(`wasm streaming compile failed: ${reason}`);
@@ -157,15 +174,13 @@ var createZstdModule = (() => {
       }
       var HEAP8;
       var handleException = (e) => {
-        if (e instanceof ExitStatus || e == "unwind")
-          return EXITSTATUS;
+        if (e instanceof ExitStatus || e == "unwind") return EXITSTATUS;
         quit_(0, e);
       };
       var keepRuntimeAlive = () => true;
       var _proc_exit = (code) => {
         EXITSTATUS = code;
-        if (!keepRuntimeAlive())
-          ABORT = true;
+        if (!keepRuntimeAlive()) ABORT = true;
         quit_(0, new ExitStatus(code));
       };
       var maybeExit = () => {
@@ -177,8 +192,7 @@ var createZstdModule = (() => {
           }
       };
       var callUserCallback = (func, ...args) => {
-        if (ABORT)
-          return;
+        if (ABORT) return;
         try {
           return func(...args);
         } catch (e) {
@@ -190,24 +204,23 @@ var createZstdModule = (() => {
       var timers = /* @__PURE__ */ new Map();
       var _emscripten_get_now = () => performance.now();
       var HEAPU8;
-      var alignMemory = (size, alignment) => Math.ceil(size / alignment) * alignment;
+      var alignMemory = (size, alignment) =>
+        Math.ceil(size / alignment) * alignment;
       var getHeapMax = () => 2147483648;
       var growMemory = (size) => {
         var oldHeapSize = wasmMemory.buffer.byteLength;
-        var pages = (size - oldHeapSize + 65535) / 65536 | 0;
+        var pages = ((size - oldHeapSize + 65535) / 65536) | 0;
         try {
           wasmMemory.grow(pages);
           updateMemoryViews();
           return 1;
-        } catch (e) {
-        }
+        } catch (e) {}
       };
       var _exit = (status) => {
         EXITSTATUS = status;
         _proc_exit(status);
       };
-      if (Module2["wasmBinary"])
-        wasmBinary = Module2["wasmBinary"];
+      if (Module2["wasmBinary"]) wasmBinary = Module2["wasmBinary"];
       var __emscripten_timeout, wasmMemory;
       function assignWasmExports(wasmExports2) {
         Module2["_ZSTD_isError"] = wasmExports2["h"];
@@ -237,11 +250,14 @@ var createZstdModule = (() => {
             clearTimeout(timers.get(which));
             timers.delete(which);
           }
-          if (!timeout_ms)
-            return 0;
+          if (!timeout_ms) return 0;
           var id = setTimeout(() => {
             timers.delete(which);
-            callUserCallback(__emscripten_timeout, which, _emscripten_get_now());
+            callUserCallback(
+              __emscripten_timeout,
+              which,
+              _emscripten_get_now(),
+            );
           }, timeout_ms);
           timers.set(which, id);
           return 0;
@@ -250,28 +266,34 @@ var createZstdModule = (() => {
           var oldSize = HEAPU8.length;
           requestedSize >>>= 0;
           var maxHeapSize = getHeapMax();
-          if (requestedSize > maxHeapSize)
-            return false;
+          if (requestedSize > maxHeapSize) return false;
           for (var cutDown = 1; cutDown <= 4; cutDown *= 2) {
             var overGrownHeapSize = oldSize * (1 + 0.2 / cutDown);
-            overGrownHeapSize = Math.min(overGrownHeapSize, requestedSize + 100663296);
-            var newSize = Math.min(maxHeapSize, alignMemory(Math.max(requestedSize, overGrownHeapSize), 65536));
+            overGrownHeapSize = Math.min(
+              overGrownHeapSize,
+              requestedSize + 100663296,
+            );
+            var newSize = Math.min(
+              maxHeapSize,
+              alignMemory(Math.max(requestedSize, overGrownHeapSize), 65536),
+            );
             var replacement = growMemory(newSize);
-            if (replacement)
-              return true;
+            if (replacement) return true;
           }
           return false;
         },
-        c: _proc_exit
+        c: _proc_exit,
       };
       var wasmExports;
-      wasmExports = yield (function() {
+      wasmExports = yield (function () {
         return __awaiter(this, void 0, void 0, function* () {
           var info = getWasmImports();
-          wasmBinaryFile !== null && wasmBinaryFile !== void 0 ? wasmBinaryFile : wasmBinaryFile = findWasmBinary();
+          wasmBinaryFile !== null && wasmBinaryFile !== void 0
+            ? wasmBinaryFile
+            : (wasmBinaryFile = findWasmBinary());
           var result = yield instantiateAsync(wasmBinary, wasmBinaryFile, info);
           result.module;
-          return (function(instance) {
+          return (function (instance) {
             wasmExports = instance.exports;
             assignWasmExports(wasmExports);
             updateMemoryViews();
@@ -279,11 +301,10 @@ var createZstdModule = (() => {
           })(result.instance);
         });
       })();
-      yield (function() {
+      yield (function () {
         return __awaiter(this, void 0, void 0, function* () {
           preRun();
-          if (ABORT)
-            return;
+          if (ABORT) return;
           initRuntime();
           postRun();
         });
@@ -298,12 +319,17 @@ var zstd_default = createZstdModule;
 var Module;
 var initialization;
 var initialize = (loadBinary) => {
-  initialization !== null && initialization !== void 0 ? initialization : initialization = loadBinary().then((wasmBinary) => zstd_default({ wasmBinary })).then((module) => {
-    Module = module;
-  }).catch((error) => {
-    initialization = void 0;
-    throw error;
-  });
+  initialization !== null && initialization !== void 0
+    ? initialization
+    : (initialization = loadBinary()
+        .then((wasmBinary) => zstd_default({ wasmBinary }))
+        .then((module) => {
+          Module = module;
+        })
+        .catch((error) => {
+          initialization = void 0;
+          throw error;
+        }));
   return initialization;
 };
 
@@ -324,7 +350,12 @@ var decompress = (buf, opts = { defaultHeapSize: 1024 * 1024 }) => {
   const src = malloc(buf.byteLength);
   Module.HEAP8.set(buf, src);
   const contentSize = getFrameContentSize(src, buf.byteLength);
-  const size = contentSize === -1 ? (_a = opts.defaultHeapSize) !== null && _a !== void 0 ? _a : 0 : contentSize;
+  const size =
+    contentSize === -1
+      ? (_a = opts.defaultHeapSize) !== null && _a !== void 0
+        ? _a
+        : 0
+      : contentSize;
   const free = Module["_free"];
   const heap = malloc(size);
   try {
@@ -333,7 +364,11 @@ var decompress = (buf, opts = { defaultHeapSize: 1024 * 1024 }) => {
     if (isError(sizeOrError)) {
       throw new Error(`Failed to compress with code ${sizeOrError}`);
     }
-    const data = new Uint8Array(Module.HEAPU8.buffer, heap, sizeOrError).slice();
+    const data = new Uint8Array(
+      Module.HEAPU8.buffer,
+      heap,
+      sizeOrError,
+    ).slice();
     free(heap, size);
     free(src, buf.byteLength);
     return data;
@@ -345,13 +380,15 @@ var decompress = (buf, opts = { defaultHeapSize: 1024 * 1024 }) => {
 };
 
 // node_modules/@bokuweb/zstd-wasm/dist/web/index.web.js
-var __awaiter2 = function(thisArg, _arguments, P, generator) {
+var __awaiter2 = function (thisArg, _arguments, P, generator) {
   function adopt(value) {
-    return value instanceof P ? value : new P(function(resolve) {
-      resolve(value);
-    });
+    return value instanceof P
+      ? value
+      : new P(function (resolve) {
+          resolve(value);
+        });
   }
-  return new (P || (P = Promise))(function(resolve, reject) {
+  return new (P || (P = Promise))(function (resolve, reject) {
     function fulfilled(value) {
       try {
         step(generator.next(value));
@@ -367,20 +404,27 @@ var __awaiter2 = function(thisArg, _arguments, P, generator) {
       }
     }
     function step(result) {
-      result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected);
+      result.done
+        ? resolve(result.value)
+        : adopt(result.value).then(fulfilled, rejected);
     }
     step((generator = generator.apply(thisArg, _arguments || [])).next());
   });
 };
-var init = (path) => initialize(() => __awaiter2(void 0, void 0, void 0, function* () {
-  const url = new URL(`./zstd.wasm`, import.meta.url).href;
-  const response = yield fetch(path !== null && path !== void 0 ? path : url, { credentials: "same-origin" });
-  if (!response.ok) {
-    throw new Error(`Failed to load zstd.wasm: ${response.status} ${response.statusText}`);
-  }
-  return response.arrayBuffer();
-}));
-export {
-  decompress,
-  init
-};
+var init = (path) =>
+  initialize(() =>
+    __awaiter2(void 0, void 0, void 0, function* () {
+      const url = new URL(`./zstd.wasm`, import.meta.url).href;
+      const response = yield fetch(
+        path !== null && path !== void 0 ? path : url,
+        { credentials: "same-origin" },
+      );
+      if (!response.ok) {
+        throw new Error(
+          `Failed to load zstd.wasm: ${response.status} ${response.statusText}`,
+        );
+      }
+      return response.arrayBuffer();
+    }),
+  );
+export { decompress, init };

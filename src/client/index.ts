@@ -1,9 +1,8 @@
 import type { Surface } from "canvaskit-wasm";
-import {decompressZstd,readTarFiles} from "./skp-archive.js";
+import { decompressZstd, readTarFiles } from "./skp-archive.js";
 type Preview = {
   canvasKit: PatchedCanvasKit;
   surface: Surface;
-  fontsRegistered: boolean;
 };
 //一つのレイヤー情報の型定義
 type Layer = {
@@ -44,34 +43,44 @@ function hasLayers(data: unknown): data is { layers: unknown[] } {
     data.layers.length !== 0
   );
 }
-const receiveButton = document.getElementById("receive-button");
-const drawButton = document.getElementById("draw-button");
 const deleteButton = document.getElementById("delete-button");
 const status = document.getElementById("status");
+const navigateForm = document.getElementById("navigate-form");
+const navigateUrl = document.getElementById("navigate-url");
+const navigateButton = document.getElementById("navigate-button");
 if (
-  !(receiveButton instanceof HTMLButtonElement) ||
-  !(drawButton instanceof HTMLButtonElement) ||
   !(deleteButton instanceof HTMLButtonElement) ||
-  !status
+  !status ||
+  !(navigateForm instanceof HTMLFormElement) ||
+  !(navigateUrl instanceof HTMLInputElement) ||
+  !(navigateButton instanceof HTMLButtonElement)
 ) {
   throw new Error("SKPプレビューに必要なHTML要素が見つかりません");
 }
 
 let preview: Preview | null = null;
-let savedFonts: Uint8Array[] | null = null;
-let savedBuffers: ArrayBuffer[] | null = null;
-let savedLayers: Layer[] | null = null;
-function updateDrawButton(button: HTMLButtonElement): void {
-  button.disabled =
-    preview === null || savedBuffers === null || savedFonts === null;
-}
 
-//CanvasKitの初期化
+// WebSocket接続後にCanvasKitを初期化し、描画に使うフォントを登録する。
 async function initializePreview(): Promise<Preview> {
-  const canvasKit = await CanvasKitInit({
-    //WASMの取得
-    locateFile: (file) => `/canvaskit-self-webgl/${file}`,
-  });
+  const [canvasKit, fonts] = await Promise.all([
+    CanvasKitInit({
+      locateFile: (file) => `/canvaskit-self-webgl/${file}`,
+    }),
+    Promise.all(
+      fontUrls.map(async (url) => {
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`フォントを取得できませんでした (HTTP ${response.status})`);
+        }
+        const fontBuffer = await response.arrayBuffer();
+        if (fontBuffer.byteLength === 0) {
+          throw new Error("フォントが空です");
+        }
+        return new Uint8Array(fontBuffer);
+      }),
+    ),
+  ]);
+  canvasKit.SetPictureFonts(fonts);
   //GPU描画
   const surface = canvasKit.MakeCanvasSurface("preview-canvas");
   //CPU描画
@@ -83,7 +92,7 @@ async function initializePreview(): Promise<Preview> {
   const canvas = surface.getCanvas();
   canvas.clear(canvasKit.BLUE);
   surface.flush();
-  return { canvasKit, surface, fontsRegistered: false };
+  return { canvasKit, surface };
 }
 
 const fontUrls = [
@@ -91,15 +100,65 @@ const fontUrls = [
   "/fixtures/yahoo/NotoSansCJK-Bold.ttc",
 ];
 
-async function receiveSkpArchive(): Promise<ArrayBuffer> {
-  //URLオブジェクトの作成
-  //現在のURLと連結
-  const url = new URL("/ws/skp", window.location.href);
-  url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  //urlへの接続を確立
-  const ws = new WebSocket(url);
-  ws.binaryType = "arraybuffer";
+let skpSocket: WebSocket | null = null;
+
+type SkpRequest = { action: "navigate"; url: string };
+let receiving = false;
+
+//URL送信ボタンの状態を更新する
+const updateNavigateButton = (): void => {
+  navigateButton.disabled =
+    receiving || preview === null || skpSocket?.readyState !== WebSocket.OPEN;
+};
+
+const prepareConnectedPreview = async (): Promise<void> => {
+  if (preview === null) {
+    status.textContent = "CanvasKitとフォントを初期化中";
+    try {
+      preview = await initializePreview();
+      status.textContent = "URLを入力してください";
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      status.textContent = `初期化失敗(${message})`;
+    }
+  }
+  updateNavigateButton();
+};
+
+//WS接続を試す
+function connectSkpSocket(): WebSocket {
+  //未接続の場合接続する
+  if (
+    skpSocket?.readyState !== WebSocket.OPEN &&
+    skpSocket?.readyState !== WebSocket.CONNECTING
+  ) {
+    //新しくオブジェクトを作成する
+    //現在のURLと連結する
+    //現在のURLの右側に連結する
+    const url = new URL("/ws/skp", window.location.href);
+    url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    //urlへの接続を開始
+    skpSocket = new WebSocket(url);
+    skpSocket.binaryType = "arraybuffer";
+    //イベント関数の設定
+    // 接続が開いたら、URLの送信に必要な描画環境を先に準備する。
+    skpSocket.addEventListener("open", () => {
+      void prepareConnectedPreview();
+    }, { once: true });
+    skpSocket.addEventListener("close", updateNavigateButton, { once: true });
+  }
+  return skpSocket;
+}
+
+//skpの受け取り処理
+async function receiveSkpArchive(request: SkpRequest): Promise<ArrayBuffer> {
+  //WSの接続を試す
+  const ws = connectSkpSocket();
+  const listeners = new AbortController();
+  const options = { once: true, signal: listeners.signal };
+
   let timeout: number | undefined;
+  let responseReceived = false;
 
   try {
     return await new Promise<ArrayBuffer>((resolve, reject) => {
@@ -107,91 +166,108 @@ async function receiveSkpArchive(): Promise<ArrayBuffer> {
         reject(new Error("SKPの受信がタイムアウトしました"));
       }, 15_000);
 
-      //コネクション
-      ws.addEventListener("open", () => {
-        //SKP要求メッセージを送信
-        ws.send(JSON.stringify({ action: "get-skp" }));
-      }, { once: true });
-
       //データの受け取り時
-      ws.addEventListener("message", (event) => {
-        //SKPの受信
-        if (event.data instanceof ArrayBuffer) {
-          resolve(event.data);
-          return;
-        }
-
-        //エラーメッセージの受け取り
-        try {
-          const response: unknown = JSON.parse(String(event.data));
-          if (
-            typeof response === "object" &&
-            response !== null &&
-            "message" in response &&
-            typeof response.message === "string"
-          ) {
-            reject(new Error(response.message));
+      ws.addEventListener(
+        "message",
+        (event) => {
+          responseReceived = true;
+          //SKPの受信
+          if (event.data instanceof ArrayBuffer) {
+            resolve(event.data);
             return;
           }
-        } catch {
-          reject(new Error("サーバーの応答をJSONとして読み取れませんでした"));
-          return;
-        }
 
-        reject(new Error("サーバーから不正な応答を受信しました"));
-      }, { once: true });
+          //エラーメッセージの受け取り
+          try {
+            const response: unknown = JSON.parse(String(event.data));
+            if (
+              typeof response === "object" &&
+              response !== null &&
+              "message" in response &&
+              typeof response.message === "string"
+            ) {
+              reject(new Error(response.message));
+              return;
+            }
+          } catch {
+            reject(new Error("サーバーの応答をJSONとして読み取れませんでした"));
+            return;
+          }
+
+          reject(new Error("サーバーから不正な応答を受信しました"));
+        },
+        options,
+      );
 
       //接続がエラーによって閉じられた場合
-      ws.addEventListener("error", () => {
-        reject(new Error("WebSocket接続に失敗しました"));
-      }, { once: true });
+      ws.addEventListener(
+        "error",
+        () => {
+          reject(new Error("WebSocket接続に失敗しました"));
+        },
+        options,
+      );
 
       //接続が閉じられた場合
-      ws.addEventListener("close", () => {
-        reject(new Error("SKPの受信前にWebSocketが切断されました"));
-      }, { once: true });
+      ws.addEventListener(
+        "close",
+        () => {
+          reject(new Error("SKPの受信前にWebSocketが切断されました"));
+        },
+        options,
+      );
+
+      //SKP要求の処理
+      const sendRequest = () => {
+        try {
+          ws.send(JSON.stringify(request));
+        } catch (error) {
+          reject(error);
+        }
+      };
+
+      //既に接続が確立している場合
+      if (ws.readyState === WebSocket.OPEN) {
+        //SKPの要求
+        sendRequest();
+      } else {
+      //今接続を確立した場合
+        //WSの接続
+        //その後SKPの要求
+        ws.addEventListener("open", sendRequest, options);
+      }
     });
+  } catch (error) {
+    if (!responseReceived) {
+      if (skpSocket === ws) {
+        skpSocket = null;
+      }
+      ws.close();
+    }
+    throw error;
   } finally {
     window.clearTimeout(timeout);
-    //接続を閉じる
-    ws.close();
+    //受信ボタンを押すたびに(message,errorは受信が成功しても残る)登録したリスナーを解除する
+    listeners.abort();
   }
 }
 
-receiveButton.addEventListener("click", async () => {
-  savedBuffers = null;
-  savedLayers = null;
-  receiveButton.disabled = true;
-  updateDrawButton(drawButton);
+const receiveSkp = async (request: SkpRequest): Promise<void> => {
+  const currentPreview = preview;
+  if (receiving || currentPreview === null) return;
+  receiving = true;
+  updateNavigateButton();
   status.textContent = "受信中";
 
   try {
-    //フォントの取得
-    if (savedFonts === null) {
-      savedFonts = await Promise.all(
-        fontUrls.map(async (url) => {
-          const response = await fetch(url);
-          if (!response.ok) {
-            throw new Error(
-              `フォントを取得できませんでした(HTTP &{response.status})`,
-            );
-          }
-          const fontBuffer: ArrayBuffer = await response.arrayBuffer();
-          if (fontBuffer.byteLength === 0) {
-            throw new Error("フォントが空です");
-          }
-          return new Uint8Array(fontBuffer);
-        }),
-      );
-    }
-    const zstdFile = await receiveSkpArchive();
+    const zstdFile = await receiveSkpArchive(request);
     console.log(`WebSocket受信 ${zstdFile.byteLength} B`);
     const tar = await decompressZstd(zstdFile);
 
-    const files=readTarFiles(tar);
+    const files = readTarFiles(tar);
 
-    const manifest=files.get("skp-layer-map.json");
-    if(!manifest){
+    const manifest = files.get("skp-layer-map.json");
+    if (!manifest) {
       throw new Error("マニフェストが見つかりません");
     }
     const layerMap: unknown = JSON.parse(new TextDecoder().decode(manifest));
@@ -201,42 +277,41 @@ receiveButton.addEventListener("click", async () => {
     }
     const layers = layerMap.layers;
     //複数SKPファイルの取得
-    const buffers = layers.map(({file,sizeBytes}) => {
+    const buffers = layers.map(({ file, sizeBytes }) => {
       //各SKPバッファの取得
-      const bytes=files.get(file);
-      if (!bytes||bytes.byteLength === 0||bytes.byteLength!==sizeBytes) {
+      const bytes = files.get(file);
+      if (!bytes || bytes.byteLength === 0 || bytes.byteLength !== sizeBytes) {
         throw new Error(`${file}が空です`);
       }
       //bytesはtarの一部分のポインタを指しているため、新しくオブジェクトを作成する
       return new Uint8Array(bytes).buffer;
     });
-    
-    savedLayers = layers;
-    savedBuffers = buffers;
-    status.textContent = `${savedLayers.length}レイヤー受信完了`;
+
+    status.textContent = drawFromBuffer(currentPreview, buffers, layers);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     status.textContent = `受信失敗(${message})`;
   } finally {
-    receiveButton.disabled = false;
-    updateDrawButton(drawButton);
+    receiving = false;
+    updateNavigateButton();
   }
+};
+
+navigateForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (navigateButton.disabled) return;
+  void receiveSkp({ action: "navigate", url: navigateUrl.value });
 });
+
+connectSkpSocket();
 
 function drawFromBuffer(
   preview: Preview,
   buffers: ArrayBuffer[],
-  fonts: Uint8Array[],
   layers: Layer[],
 ): string {
   const canvasKit = preview.canvasKit;
   const surface = preview.surface;
-  if (!preview.fontsRegistered) {
-    //フォントの登録
-    //組み込み関数
-    canvasKit.SetPictureFonts(fonts);
-    preview.fontsRegistered = true;
-  }
   const canvas = surface.getCanvas();
   canvas.clear(canvasKit.WHITE);
   let count = 0;
@@ -280,22 +355,6 @@ function drawFromBuffer(
   return "SKP復元成功";
 }
 
-drawButton.addEventListener("click", () => {
-  if (
-    savedBuffers === null ||
-    preview === null ||
-    savedFonts === null ||
-    savedLayers === null
-  )
-    return;
-  status.textContent = drawFromBuffer(
-    preview,
-    savedBuffers,
-    savedFonts,
-    savedLayers,
-  );
-});
-
 function deleteSurface(preview: Preview): string {
   const canvasKit = preview.canvasKit;
   const surface = preview.surface;
@@ -310,12 +369,4 @@ deleteButton.addEventListener("click", () => {
   status.textContent = deleteSurface(preview);
 });
 
-void initializePreview()
-  .then((initializePreview) => {
-    preview = initializePreview;
-    updateDrawButton(drawButton);
-  })
-  .catch((error) => {
-    console.error("CanvasKitの初期化に失敗しました", error);
-  });
 export {};
