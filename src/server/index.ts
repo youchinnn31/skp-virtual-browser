@@ -31,12 +31,48 @@ const wss = new WebSocketServer({
 
 let browserPromise: Promise<Browser> | undefined;
 
+const allowedPageHosts = new Set([
+  "www.google.com",
+  "m.yahoo.co.jp",
+  "m.youtube.com",
+  "news.yahoo.co.jp",
+  "www.amazon.co.jp",
+  "www.docomo.ne.jp",
+  "x.com",
+  "www.rakuten.co.jp",
+  "www.google.co.jp",
+  "www.pixiv.net",
+  "weather.yahoo.co.jp",
+  "ameblo.jp",
+  "www.wikipedia.org",
+  "livedoor.com",
+  "tenki.jp",
+  "www.instagram.com",
+  "m.facebook.com",
+  "portal.auone.jp",
+  "note.com",
+  "sports.yahoo.co.jp",
+  "www.nhk.or.jp",
+  "fc2.com",
+  "shopping.yahoo.co.jp",
+  "sp.nicovideo.jp",
+  "blog.jp",
+  "www.cmoa.jp",
+  "weathernews.jp",
+  "trilltrill.jp",
+  "syosetu.com",
+  "www.mercari.com",
+  "www.yahoo.co.jp",
+]);
+
 function allowedPageUrl(value: string): URL | undefined {
   const url = URL.parse(value);
   if (
     url?.protocol === "https:" &&
-    (url.hostname === "m.yahoo.co.jp" || url.hostname === "www.yahoo.co.jp") &&
-    !url.port && !url.username && !url.password
+    allowedPageHosts.has(url.hostname) &&
+    !url.port &&
+    !url.username &&
+    !url.password
   ) {
     return url;
   }
@@ -122,7 +158,7 @@ wss.on("connection", (ws) => {
       }
       const destination = allowedPageUrl(request.url);
       if (!destination) {
-        throw new Error("Yahoo! JAPAN（m.yahoo.co.jp または www.yahoo.co.jp）のHTTPS URLを指定してください");
+        throw new Error("許可リストにあるサイトのHTTPS URLを指定してください");
       }
       if (capturing) {
         throw new Error("SKPの抽出が進行中です");
@@ -171,7 +207,7 @@ wss.on("connection", (ws) => {
         }
       }
       const response = await page.goto(destination.href, {
-        waitUntil: "load",
+        waitUntil: "domcontentloaded",
         timeout: 10_000,
       });
       if (response && !response.ok()) {
