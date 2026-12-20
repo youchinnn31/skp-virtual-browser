@@ -18,6 +18,9 @@ const canvasKitDirectory = resolve(
   "../../node_modules/canvaskit-wasm/bin",
 );
 app.use("/canvasKit", express.static(canvasKitDirectory));
+let browserPromise: Promise<Browser> | undefined;
+await getBrave();
+
 const server = app.listen(port, () => {
   console.log(`http://localhost:${port} で起動中`);
 });
@@ -28,8 +31,6 @@ const wss = new WebSocketServer({
   path: "/ws/skp",
   perMessageDeflate: false,
 });
-
-let browserPromise: Promise<Browser> | undefined;
 
 const allowedPageHosts = new Set([
   "www.google.com",
@@ -121,6 +122,22 @@ wss.on("connection", (ws) => {
   let context: BrowserContext | undefined;
   let page: Page | undefined;
   let capturing = false;
+  let pendingTiming: {
+    requestId: string;
+    url: string;
+    archiveBytes: number;
+    server: Record<string, number>;
+  } | undefined;
+
+  function logMissingClientTiming(): void {
+    if (!pendingTiming) return;
+    console.info(JSON.stringify({
+      type: "skp-timing",
+      ...pendingTiming,
+      failure: "クライアントの計測結果を受信できませんでした",
+    }));
+    pendingTiming = undefined;
+  }
 
   //ページを開放する
   async function releasePage(): Promise<void> {
@@ -136,9 +153,60 @@ wss.on("connection", (ws) => {
 
   ws.on("error", console.error);
   ws.once("close", () => {
+    logMissingClientTiming();
     void releasePage();
   });
+  async function preparePage(): Promise<void> {
+    try {
+      const browser = await getBrave();
+      if (ws.readyState !== WebSocket.OPEN) return;
+
+      context = await browser.createBrowserContext();
+      if (ws.readyState !== WebSocket.OPEN) {
+        await releasePage();
+        return;
+      }
+
+      const newPage = await context.newPage();
+      await newPage.emulate(KnownDevices["Pixel 5"]);
+      newPage.on("request", (navigation) => {
+        // 最上位ページのリダイレクトにも同じ許可リストを適用する。
+        if (
+          navigation.isNavigationRequest() &&
+          navigation.frame() === newPage.mainFrame() &&
+          !allowedPageUrl(navigation.url())
+        ) {
+          return navigation.abort();
+        }
+        return navigation.continue();
+      });
+      await newPage.setRequestInterception(true);
+
+      if (ws.readyState !== WebSocket.OPEN) {
+        await releasePage();
+        return;
+      }
+      page = newPage;
+      ws.send(JSON.stringify({ type: "ready" }));
+    } catch (error) {
+      await releasePage();
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "error",
+          message: error instanceof Error ? error.message : "ブラウザの準備に失敗しました",
+        }));
+        ws.close(1011);
+      }
+    }
+  }
+
+  void preparePage();
+
   ws.on("message", async (data, isBinary) => {
+    const receivedAt = performance.now();
+    let requestId: string | undefined;
+    let url: string | undefined;
+    const timings: Record<string, number> = {};
     let startedCapture = false;
     let outputDirectory: string | undefined;
     try {
@@ -146,15 +214,53 @@ wss.on("connection", (ws) => {
         throw new Error("要求はJSONテキストで送ってください");
       }
       const request: unknown = JSON.parse(data.toString());
-      if (
-        typeof request !== "object" ||
-        request === null ||
-        !("action" in request) ||
-        request.action !== "navigate" ||
-        !("url" in request) ||
-        typeof request.url !== "string"
-      ) {
+      if (typeof request !== "object" || request === null || !("action" in request)) {
         throw new Error("未対応の要求です");
+      }
+
+      if (request.action === "report-timing") {
+        const pending = pendingTiming;
+        if (!pending || !("requestId" in request) || request.requestId !== pending.requestId) {
+          return;
+        }
+        const client: Record<string, number> = {};
+        for (const key of [
+          "requestToReceiveMs", "requestToDrawEndMs", "zstdInitializationMs",
+          "archivePreparationMs", "deserializeMs", "drawAndCompositeMs",
+        ] as const) {
+          if (key in request) {
+            const value: unknown = (request as Record<string, unknown>)[key];
+            if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+              client[key] = value;
+            }
+          }
+        }
+        const requestToReceiveMs = client.requestToReceiveMs;
+        const serverElapsedMs = pending.server.requestToArchiveReadyMs;
+        // 端末の時計を同期せず、両端で得られた経過時間の差を取る。
+        const roundTripTransferResidualMs =
+          requestToReceiveMs !== undefined && serverElapsedMs !== undefined
+            ? requestToReceiveMs - serverElapsedMs
+            : undefined;
+        console.info(JSON.stringify({
+          type: "skp-timing",
+          ...pending,
+          client,
+          roundTripTransferResidualMs,
+          failure: "failure" in request && typeof request.failure === "string"
+            ? request.failure
+            : client.requestToDrawEndMs === undefined ? "描画完了の計測値がありません" : undefined,
+        }));
+        pendingTiming = undefined;
+        return;
+      }
+
+      if (request.action !== "navigate" || !("url" in request) || typeof request.url !== "string") {
+        throw new Error("未対応の要求です");
+      }
+      url = request.url;
+      if ("requestId" in request && typeof request.requestId === "string") {
+        requestId = request.requestId;
       }
       const destination = allowedPageUrl(request.url);
       if (!destination) {
@@ -163,53 +269,20 @@ wss.on("connection", (ws) => {
       if (capturing) {
         throw new Error("SKPの抽出が進行中です");
       }
+      logMissingClientTiming();
       capturing = true;
       startedCapture = true;
 
-      if (page?.isClosed() || (context && !page)) {
-        await releasePage();
+      if (!page || page.isClosed()) {
+        throw new Error("ブラウザのページを利用できません");
       }
-      if (!page) {
-        try {
-          //ページがない場合、ブラウザの起動を試す
-          //起動済みならなにもしない
-          const browser = await getBrave();
-          if (ws.readyState !== WebSocket.OPEN) return;
-          //セッションを作る
-          context = await browser.createBrowserContext();
-          if (ws.readyState !== WebSocket.OPEN) {
-            await releasePage();
-            return;
-          }
-          //ページの作成
-          const newPage = await context.newPage();
-          await newPage.emulate(KnownDevices["Pixel 5"]);
-          newPage.on("request", (navigation) => {
-            // 最上位ページのリダイレクトにも同じ許可リストを適用する。
-            if (
-              navigation.isNavigationRequest() &&
-              navigation.frame() === newPage.mainFrame() &&
-              !allowedPageUrl(navigation.url())
-            ) {
-              return navigation.abort();
-            }
-            return navigation.continue();
-          });
-          await newPage.setRequestInterception(true);
-          if (ws.readyState !== WebSocket.OPEN) {
-            await releasePage();
-            return;
-          }
-          page = newPage;
-        } catch (error) {
-          await releasePage();
-          throw error;
-        }
-      }
+      const navigationStartedAt = performance.now();
+      timings.serverRequestMs = navigationStartedAt - receivedAt;
       const response = await page.goto(destination.href, {
         waitUntil: "domcontentloaded",
         timeout: 10_000,
       });
+      timings.pageLoadMs = performance.now() - navigationStartedAt;
       if (response && !response.ok()) {
         throw new Error(`ページの読み込みに失敗しました (HTTP ${response.status()})`);
       }
@@ -217,26 +290,32 @@ wss.on("connection", (ws) => {
         throw new Error("許可されていないページには移動できません");
       }
       //末尾にランダムな文字をつけてディレクトリを作成する
+      const directoryStartedAt = performance.now();
       outputDirectory = await mkdtemp(resolve(tmpdir(), "skp-ws-"));
+      timings.outputDirectoryMs = performance.now() - directoryStartedAt;
       //skpを取り出しｍディレクトリに保存する
-      const archivePath = await captureSkp(page, outputDirectory);
+      const archivePath = await captureSkp(page, outputDirectory, timings);
       //zstdファイルをバイナリで送信する
+      const archiveReadStartedAt = performance.now();
       const archive = await readFile(archivePath);
+      const archiveReadyAt = performance.now();
+      timings.archiveReadMs = archiveReadyAt - archiveReadStartedAt;
+      timings.requestToArchiveReadyMs = archiveReadyAt - receivedAt;
       if (ws.readyState === WebSocket.OPEN) {
+        if (requestId) {
+          pendingTiming = { requestId, url, archiveBytes: archive.byteLength, server: timings };
+        }
         ws.send(archive, { binary: true });
       }
     } catch (error) {
+      const message = error instanceof Error ? error.message : "SKPファイルの取得に失敗しました";
+      if (requestId) {
+        console.info(JSON.stringify({
+          type: "skp-timing", requestId, url, server: timings, failure: message,
+        }));
+      }
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(
-          JSON.stringify({
-            type: "error",
-            //errorはunknown型
-            message:
-              error instanceof Error
-                ? error.message
-                : "SKPファイルの取得に失敗しました",
-          }),
-        );
+        ws.send(JSON.stringify({ type: "error", message }));
       }
     } finally {
       if (outputDirectory) {

@@ -4,10 +4,13 @@ let initialized = false;
 
 export async function decompressZstd(
   compressed: ArrayBuffer,
+  recordInitialization?: (durationMs: number) => void,
 ): Promise<Uint8Array> {
   //初回のみ初期化
   if (!initialized) {
+    const startedAt = performance.now();
     await init("/vendor/zstd.wasm");
+    recordInitialization?.(performance.now() - startedAt);
     initialized = true;
   }
   //Zstdファイルを解凍
