@@ -1,19 +1,16 @@
 import { init, decompress } from "/vendor/zstd.mjs";
 
-let initialized = false;
+let initialization: Promise<void> | undefined;
 
-export async function decompressZstd(
-  compressed: ArrayBuffer,
-  recordInitialization?: (durationMs: number) => void,
-): Promise<Uint8Array> {
-  //初回のみ初期化
-  if (!initialized) {
-    const startedAt = performance.now();
-    await init("/vendor/zstd.wasm");
-    recordInitialization?.(performance.now() - startedAt);
-    initialized = true;
-  }
-  //Zstdファイルを解凍
+export function initializeZstd(): Promise<void> {
+  initialization ??= init("/vendor/zstd.wasm").catch((error: unknown) => {
+    initialization = undefined;
+    throw error;
+  });
+  return initialization;
+}
+
+export function decompressZstd(compressed: ArrayBuffer): Uint8Array {
   return decompress(new Uint8Array(compressed));
 }
 

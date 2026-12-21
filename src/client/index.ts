@@ -1,5 +1,5 @@
 import type { Surface } from "canvaskit-wasm";
-import { decompressZstd, readTarFiles } from "./skp-archive.js";
+import { decompressZstd, initializeZstd, readTarFiles } from "./skp-archive.js";
 type Preview = {
   canvasKit: PatchedCanvasKit;
   surface: Surface;
@@ -60,7 +60,7 @@ if (
 
 let preview: Preview | null = null;
 
-// WebSocket接続後にCanvasKitを初期化し、描画に使うフォントを登録する。
+// WebSocket接続後にCanvasKit、フォント、zstdを準備する。
 async function initializePreview(): Promise<Preview> {
   const [canvasKit, fonts] = await Promise.all([
     CanvasKitInit({
@@ -79,6 +79,7 @@ async function initializePreview(): Promise<Preview> {
         return new Uint8Array(fontBuffer);
       }),
     ),
+    initializeZstd(),
   ]);
   canvasKit.SetPictureFonts(fonts);
   //GPU描画
@@ -108,7 +109,6 @@ type SkpTiming = {
   sentAt?: number;
   receivedAt?: number;
   drawEndedAt?: number;
-  zstdInitializationMs: number;
   archivePreparationMs?: number;
   deserializeMs?: number;
   drawAndCompositeMs?: number;
@@ -125,7 +125,7 @@ const updateNavigateButton = (): void => {
 
 const prepareConnectedPreview = async (): Promise<void> => {
   if (preview === null) {
-    status.textContent = "CanvasKitとフォントを初期化中";
+    status.textContent = "CanvasKit、フォント、zstdを初期化中";
     try {
       preview = await initializePreview();
       if (skpSocket?.readyState === WebSocket.OPEN) {
@@ -302,16 +302,13 @@ const receiveSkp = async (request: SkpRequest): Promise<void> => {
     requestId: Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) =>
       value.toString(16).padStart(8, "0"),
     ).join(""),
-    zstdInitializationMs: 0,
   };
   let failure: string | undefined;
 
   try {
     const zstdFile = await receiveSkpArchive(request, timing);
     const preparationStartedAt = performance.now();
-    const tar = await decompressZstd(zstdFile, (durationMs) => {
-      timing.zstdInitializationMs = durationMs;
-    });
+    const tar = decompressZstd(zstdFile);
 
     const files = readTarFiles(tar);
 
@@ -336,8 +333,7 @@ const receiveSkp = async (request: SkpRequest): Promise<void> => {
       return new Uint8Array(bytes).buffer;
     });
 
-    timing.archivePreparationMs =
-      performance.now() - preparationStartedAt - timing.zstdInitializationMs;
+    timing.archivePreparationMs = performance.now() - preparationStartedAt;
 
     drawFromBuffer(currentPreview, buffers, layers, timing);
     status.textContent = "SKP復元成功";
@@ -356,7 +352,6 @@ const receiveSkp = async (request: SkpRequest): Promise<void> => {
           requestId: timing.requestId,
           failure,
           requestToReceiveMs,
-          zstdInitializationMs: timing.zstdInitializationMs,
           archivePreparationMs: timing.archivePreparationMs,
           deserializeMs: timing.deserializeMs,
           drawAndCompositeMs: timing.drawAndCompositeMs,

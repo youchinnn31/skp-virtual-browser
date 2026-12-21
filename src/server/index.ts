@@ -1,6 +1,6 @@
 import express from "express";
 import { resolve } from "node:path";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import puppeteer, { KnownDevices } from "puppeteer-core";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
@@ -208,7 +208,6 @@ wss.on("connection", (ws) => {
     let url: string | undefined;
     const timings: Record<string, number> = {};
     let startedCapture = false;
-    let outputDirectory: string | undefined;
     try {
       if (isBinary) {
         throw new Error("要求はJSONテキストで送ってください");
@@ -225,7 +224,7 @@ wss.on("connection", (ws) => {
         }
         const client: Record<string, number> = {};
         for (const key of [
-          "requestToReceiveMs", "requestToDrawEndMs", "zstdInitializationMs",
+          "requestToReceiveMs", "requestToDrawEndMs",
           "archivePreparationMs", "deserializeMs", "drawAndCompositeMs",
         ] as const) {
           if (key in request) {
@@ -291,7 +290,7 @@ wss.on("connection", (ws) => {
       }
       //末尾にランダムな文字をつけてディレクトリを作成する
       const directoryStartedAt = performance.now();
-      outputDirectory = await mkdtemp(resolve(tmpdir(), "skp-ws-"));
+      const outputDirectory = await mkdtemp(resolve(tmpdir(), "skp-ws-"));
       timings.outputDirectoryMs = performance.now() - directoryStartedAt;
       //skpを取り出しｍディレクトリに保存する
       const archivePath = await captureSkp(page, outputDirectory, timings);
@@ -318,9 +317,6 @@ wss.on("connection", (ws) => {
         ws.send(JSON.stringify({ type: "error", message }));
       }
     } finally {
-      if (outputDirectory) {
-        await rm(outputDirectory, { recursive: true, force: true }).catch(console.error);
-      }
       if (startedCapture) capturing = false;
     }
   });
