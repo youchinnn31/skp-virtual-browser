@@ -193,15 +193,10 @@ async function receiveSkpArchive(
   const listeners = new AbortController();
   const options = { once: true, signal: listeners.signal };
 
-  let timeout: number | undefined;
   let responseReceived = false;
 
   try {
     return await new Promise<ArrayBuffer>((resolve, reject) => {
-      timeout = window.setTimeout(() => {
-        reject(new Error("SKPの受信がタイムアウトしました"));
-      }, 15_000);
-
       //データの受け取り時
       ws.addEventListener(
         "message",
@@ -285,7 +280,6 @@ async function receiveSkpArchive(
     }
     throw error;
   } finally {
-    window.clearTimeout(timeout);
     //受信ボタンを押すたびに(message,errorは受信が成功しても残る)登録したリスナーを解除する
     listeners.abort();
   }
@@ -372,7 +366,10 @@ const receiveSkp = async (request: SkpRequest): Promise<void> => {
 navigateForm.addEventListener("submit", (event) => {
   event.preventDefault();
   if (navigateButton.disabled) return;
-  void receiveSkp({ action: "navigate", url: navigateUrl.value });
+  void receiveSkp({
+    action: "navigate",
+    url: navigateUrl.value,
+  });
 });
 
 connectSkpSocket();
