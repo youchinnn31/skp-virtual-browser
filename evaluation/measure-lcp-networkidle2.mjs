@@ -91,14 +91,17 @@ async function getMeasurement(page, url, profileXPath, activeTrial, observeAfter
   activeTrial.profileXPath = profileXPath;
   activeTrial.match = undefined;
   activeTrial.responseReady = false;
-  const script = await page.evaluateOnNewDocument(installLcpObserver, navigationId);
+  let stage = "LCP観測スクリプトの登録";
   try {
+    await page.evaluateOnNewDocument(installLcpObserver, navigationId);
+    stage = "networkidle2の待機";
     const navigationPromise = page.goto(url, { waitUntil: "networkidle2", timeout: navigationTimeoutMs })
       .then((response) => ({ response, epochMs: Date.now() }));
     const matchPromise = new Promise((resolvePromise) => { activeTrial.resolveMatch = resolvePromise; });
     const firstEvent = await Promise.race([navigationPromise, matchPromise]);
     const idle = firstEvent.matched ? await navigationPromise : firstEvent;
     const networkIdleEpochMs = idle.epochMs;
+    stage = "LCP計測データの取得";
     await new Promise((resolvePromise) => setTimeout(resolvePromise, observeAfterIdleMs));
     const pageData = await page.evaluate(() => {
       const measurement = window.__lcpMeasurement;
@@ -136,7 +139,7 @@ async function getMeasurement(page, url, profileXPath, activeTrial, observeAfter
       history,
     };
   } catch (error) {
-    const pageData = await page.evaluate(() => {
+    const pageData = stage === "LCP観測スクリプトの登録" ? null : await page.evaluate(() => {
       const measurement = window.__lcpMeasurement;
       return measurement ? { navigationStartEpochMs: measurement.navigationStartEpochMs, history: measurement.drain() } : null;
     }).catch(() => null);
@@ -147,7 +150,7 @@ async function getMeasurement(page, url, profileXPath, activeTrial, observeAfter
     })) ?? [];
     return {
       status: "失敗",
-      error: error instanceof Error ? error.message : String(error),
+      error: `${stage}: ${error instanceof Error ? error.message : String(error)}`,
       lcpMs: history[0]?.lcpMs ?? null,
       onLcpDetectedMs: history[0]?.lcpDetectedMs ?? null,
       finalLcpMs: history.at(-1)?.lcpMs ?? null,
@@ -161,7 +164,6 @@ async function getMeasurement(page, url, profileXPath, activeTrial, observeAfter
     page.off("response", rememberResponse);
     activeTrial.id = undefined;
     activeTrial.resolveMatch = undefined;
-    await page.removeScriptToEvaluateOnNewDocument(script.identifier).catch(() => {});
   }
 }
 
@@ -283,29 +285,37 @@ const findProfile = profileDb.prepare("SELECT xpath FROM profiles WHERE url = ?"
 try {
   for (const [siteName, url] of sites) {
     const context = await browser.createBrowserContext();
-    const page = await context.newPage();
-    const activeTrial = {};
-    await page.exposeFunction("reportLcpCandidates", (id, candidates) => {
-      if (activeTrial.id !== id) return;
-      if (!Array.isArray(candidates)) return;
-      if (!activeTrial.responseReady || !activeTrial.profileXPath) return;
-      const candidate = candidates.find((entry) => entry?.xpath === activeTrial.profileXPath);
-      if (!candidate || activeTrial.match) return;
-      activeTrial.match = candidate;
-      activeTrial.resolveMatch?.({ matched: true });
-    });
-    await page.emulate(KnownDevices["Pixel 5"]);
-    await page.setCacheEnabled(false);
-    page.setDefaultNavigationTimeout(navigationTimeoutMs);
+    // サイト内でCookieを共有し、計測ごとに新しいタブを使う。
+    async function measureTrial(profileXPath, observeAfterIdleMs) {
+      const page = await context.newPage();
+      try {
+        const activeTrial = {};
+        await page.exposeFunction("reportLcpCandidates", (id, candidates) => {
+          if (activeTrial.id !== id) return;
+          if (!Array.isArray(candidates)) return;
+          if (!activeTrial.responseReady || !activeTrial.profileXPath) return;
+          const candidate = candidates.find((entry) => entry?.xpath === activeTrial.profileXPath);
+          if (!candidate || activeTrial.match) return;
+          activeTrial.match = candidate;
+          activeTrial.resolveMatch?.({ matched: true });
+        });
+        await page.emulate(KnownDevices["Pixel 5"]);
+        await page.setCacheEnabled(false);
+        page.setDefaultNavigationTimeout(navigationTimeoutMs);
+        return await getMeasurement(page, url, profileXPath, activeTrial, observeAfterIdleMs);
+      } finally {
+        await page.close().catch(() => {});
+      }
+    }
 
     let registration;
     try {
-      registration = await getMeasurement(page, url, null, activeTrial, 0);
+      registration = await measureTrial(null, 0);
       const largest = registration.history.reduce((best, entry) =>
         !best || entry.size > best.size || (entry.size === best.size && entry.lcpMs >= best.lcpMs) ? entry : best, null);
       const xpath = largest?.xpath ?? null;
       saveProfile.run(url, xpath);
-      registrations.push({ siteName, url, status: registration.status, xpath, history: registration.history, finalLcpMs: registration.finalLcpMs });
+      registrations.push({ siteName, url, status: registration.status, error: registration.error, xpath, history: registration.history, finalLcpMs: registration.finalLcpMs });
     } catch (error) {
       registrations.push({ siteName, url, status: "失敗", error: error instanceof Error ? error.message : String(error), xpath: null, history: [] });
     }
@@ -315,7 +325,7 @@ try {
     for (let run = 1; run <= repeatCount; run++) {
       let result;
       try {
-        result = await getMeasurement(page, url, profile?.xpath ?? null, activeTrial);
+        result = await measureTrial(profile?.xpath ?? null);
       } catch (error) {
         result = { status: "失敗", error: error instanceof Error ? error.message : String(error), history: [], networkIdleMs: null, startMs: null, differenceMs: null, reductionRate: null };
       }
@@ -343,14 +353,14 @@ async function saveResults() {
   });
   summaryRows.push(...summaries);
   summaryRows.push(["30サイト算術平均", ...[1, 2, 3, 4, 5, 6].map((column) => mean(summaries.map((row) => row[column]).filter(Number.isFinite))), summaries.reduce((sum, row) => sum + row[7], 0)]);
-  const historyRows = [["区分", "サイト名", "URL", "計測回数", "更新番号", "LCP発生時刻(ms)", "onLCP検出時刻(ms)", "XPath", "要素", "size", "networkidle2検出時刻(ms)", "計測終了時点LCP(ms)", "登録XPath"]];
+  const historyRows = [["区分", "サイト名", "URL", "計測回数", "更新番号", "LCP発生時刻(ms)", "onLCP検出時刻(ms)", "XPath", "要素", "size", "networkidle2検出時刻(ms)", "計測終了時点LCP(ms)", "登録XPath", "計測状態"]];
   for (const item of registrations) {
-    if (!item.history?.length) historyRows.push(["初回登録", item.siteName, item.url, 0, null, null, null, null, null, null, null, item.finalLcpMs, item.xpath]);
-    for (const update of item.history ?? []) historyRows.push(["初回登録", item.siteName, item.url, 0, update.update, update.lcpMs, update.lcpDetectedMs, update.xpath, update.element, update.size, null, item.finalLcpMs, item.xpath]);
+    if (!item.history?.length) historyRows.push(["初回登録", item.siteName, item.url, 0, null, null, null, null, null, null, null, item.finalLcpMs, item.xpath, item.error ? `${item.status}: ${item.error}` : item.status]);
+    for (const update of item.history ?? []) historyRows.push(["初回登録", item.siteName, item.url, 0, update.update, update.lcpMs, update.lcpDetectedMs, update.xpath, update.element, update.size, null, item.finalLcpMs, item.xpath, item.error ? `${item.status}: ${item.error}` : item.status]);
   }
   for (const item of trials) {
-    if (!item.history?.length) historyRows.push(["再アクセス", item.siteName, item.url, item.run, null, null, null, null, null, null, item.networkIdleMs, item.finalLcpMs, item.savedXPath]);
-    for (const update of item.history ?? []) historyRows.push(["再アクセス", item.siteName, item.url, item.run, update.update, update.lcpMs, update.lcpDetectedMs, update.xpath, update.element, update.size, item.networkIdleMs, item.finalLcpMs, item.savedXPath]);
+    if (!item.history?.length) historyRows.push(["再アクセス", item.siteName, item.url, item.run, null, null, null, null, null, null, item.networkIdleMs, item.finalLcpMs, item.savedXPath, item.error ? `${item.status}: ${item.error}` : item.status]);
+    for (const update of item.history ?? []) historyRows.push(["再アクセス", item.siteName, item.url, item.run, update.update, update.lcpMs, update.lcpDetectedMs, update.xpath, update.element, update.size, item.networkIdleMs, item.finalLcpMs, item.savedXPath, item.error ? `${item.status}: ${item.error}` : item.status]);
   }
   await mkdir(dirname(outputPath), { recursive: true });
   await writeFile(outputPath, makeWorkbook(resultRows, summaryRows, historyRows));
