@@ -1,14 +1,16 @@
 import express from "express";
 import { resolve } from "node:path";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import puppeteer, { KnownDevices } from "puppeteer-core";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
 import { WebSocket, WebSocketServer } from "ws";
 import { captureSkp } from "./capture-skp.js";
+import { openLcpRepository } from "./lcp-repository.js";
+import { canCaptureResponse, installLcpNotifications, navigateForCapture } from "./navigate-for-capture.js";
 
 const app = express();
-const port = 3000;
+const port = Number(process.env.PORT ?? 3000);
 const publicDirectory = resolve(import.meta.dirname, "../../public");
 app.use(express.static(publicDirectory));
 const clientDirectory = resolve(import.meta.dirname, "../client");
@@ -20,6 +22,9 @@ const canvasKitDirectory = resolve(
 app.use("/canvasKit", express.static(canvasKitDirectory));
 let browserPromise: Promise<Browser> | undefined;
 await getBrave();
+const outputRoot = resolve(import.meta.dirname, "../../output");
+await mkdir(outputRoot, { recursive: true });
+const lcpRepository = openLcpRepository(resolve(outputRoot, "lcp.sqlite"));
 
 const server = app.listen(port, () => {
   console.log(`http://localhost:${port} で起動中`);
@@ -32,51 +37,9 @@ const wss = new WebSocketServer({
   perMessageDeflate: false,
 });
 
-const allowedPageHosts = new Set([
-  "www.google.com",
-  "m.yahoo.co.jp",
-  "m.youtube.com",
-  "news.yahoo.co.jp",
-  "www.amazon.co.jp",
-  "www.docomo.ne.jp",
-  "x.com",
-  "www.rakuten.co.jp",
-  "www.google.co.jp",
-  "www.pixiv.net",
-  "weather.yahoo.co.jp",
-  "ameblo.jp",
-  "www.wikipedia.org",
-  "livedoor.com",
-  "tenki.jp",
-  "www.instagram.com",
-  "m.facebook.com",
-  "portal.auone.jp",
-  "note.com",
-  "sports.yahoo.co.jp",
-  "www.nhk.or.jp",
-  "fc2.com",
-  "shopping.yahoo.co.jp",
-  "sp.nicovideo.jp",
-  "blog.jp",
-  "www.cmoa.jp",
-  "weathernews.jp",
-  "trilltrill.jp",
-  "syosetu.com",
-  "www.mercari.com",
-  "www.yahoo.co.jp",
-]);
-
-function allowedPageUrl(value: string): URL | undefined {
+function httpsPageUrl(value: string): URL | undefined {
   const url = URL.parse(value);
-  if (
-    url?.protocol === "https:" &&
-    allowedPageHosts.has(url.hostname) &&
-    !url.port &&
-    !url.username &&
-    !url.password
-  ) {
-    return url;
-  }
+  if (url?.protocol === "https:" && !url.username && !url.password) return url;
 }
 
 //Braveの起動
@@ -115,6 +78,7 @@ function getBrave(): Promise<Browser> {
 }
 
 server.once("close", () => {
+  lcpRepository.close();
   void browserPromise?.then((browser) => browser.close()).catch(console.error);
 });
 
@@ -127,6 +91,7 @@ wss.on("connection", (ws) => {
     url: string;
     archiveBytes: number;
     server: Record<string, number>;
+    captureReason: "lcp" | "networkidle2";
   } | undefined;
 
   function logMissingClientTiming(): void {
@@ -169,18 +134,7 @@ wss.on("connection", (ws) => {
 
       const newPage = await context.newPage();
       await newPage.emulate(KnownDevices["Pixel 5"]);
-      newPage.on("request", (navigation) => {
-        // 最上位ページのリダイレクトにも同じ許可リストを適用する。
-        if (
-          navigation.isNavigationRequest() &&
-          navigation.frame() === newPage.mainFrame() &&
-          !allowedPageUrl(navigation.url())
-        ) {
-          return navigation.abort();
-        }
-        return navigation.continue();
-      });
-      await newPage.setRequestInterception(true);
+      await installLcpNotifications(newPage);
 
       if (ws.readyState !== WebSocket.OPEN) {
         await releasePage();
@@ -208,6 +162,7 @@ wss.on("connection", (ws) => {
     let requestId: string | undefined;
     let url: string | undefined;
     const timings: Record<string, number> = {};
+    let captureReason: "lcp" | "networkidle2" | undefined;
     let startedCapture = false;
     try {
       if (isBinary) {
@@ -262,9 +217,9 @@ wss.on("connection", (ws) => {
       if ("requestId" in request && typeof request.requestId === "string") {
         requestId = request.requestId;
       }
-      const destination = allowedPageUrl(request.url);
+      const destination = httpsPageUrl(request.url);
       if (!destination) {
-        throw new Error("許可リストにあるサイトのHTTPS URLを指定してください");
+        throw new Error("HTTPS URLを指定してください");
       }
       if (capturing) {
         throw new Error("SKPの抽出が進行中です");
@@ -279,10 +234,10 @@ wss.on("connection", (ws) => {
       }
       if (!page) throw new Error("ブラウザのページを利用できません");
 
+      const profile = lcpRepository.find(destination.href);
       const navigationStartedAt = performance.now();
       timings.serverRequestMs = navigationStartedAt - receivedAt;
-      const navigationOptions = { waitUntil: "domcontentloaded", timeout: 10_000 } as const;
-      const response = await page.goto(destination.href, navigationOptions).catch(async (error: unknown) => {
+      const navigation = await navigateForCapture(page, destination.href, profile?.xpath).catch(async (error: unknown) => {
         if (!(error instanceof Error) || !/detached frame|frame was detached/i.test(error.message)) {
           throw error;
         }
@@ -291,21 +246,31 @@ wss.on("connection", (ws) => {
         await releasePage();
         await preparePage(false);
         if (!page) throw error;
-        return page.goto(destination.href, navigationOptions);
+        return navigateForCapture(page, destination.href, profile?.xpath);
       });
       if (!page) throw new Error("ブラウザのページを利用できません");
       timings.pageLoadMs = performance.now() - navigationStartedAt;
-      if (response && !response.ok()) {
+      const { response, candidate, reason } = navigation;
+      captureReason = reason;
+      if (candidate && Number.isFinite(candidate.startTime)) timings.lcpMs = candidate.startTime;
+      if (response && !canCaptureResponse(response)) {
         throw new Error(`ページの読み込みに失敗しました (HTTP ${response.status()})`);
       }
-      if (!allowedPageUrl(page.url())) {
-        throw new Error("許可されていないページには移動できません");
+      const finalUrl = page.url();
+      if (!httpsPageUrl(finalUrl)) {
+        throw new Error("遷移先がHTTPSページではありません");
+      }
+      if (!profile && candidate !== undefined) {
+        lcpRepository.save(destination.href, finalUrl, candidate);
       }
       //末尾にランダムな文字をつけてディレクトリを作成する
       const directoryStartedAt = performance.now();
       const outputDirectory = await mkdtemp(resolve(tmpdir(), "skp-ws-"));
       timings.outputDirectoryMs = performance.now() - directoryStartedAt;
       //skpを取り出しｍディレクトリに保存する
+      const captureStartedAt = performance.now();
+      timings.navigationToCaptureStartMs = captureStartedAt - navigation.startedAt;
+      timings.requestToCaptureStartMs = captureStartedAt - receivedAt;
       const archivePath = await captureSkp(page, outputDirectory, timings);
       //zstdファイルをバイナリで送信する
       const archiveReadStartedAt = performance.now();
@@ -315,7 +280,7 @@ wss.on("connection", (ws) => {
       timings.requestToArchiveReadyMs = archiveReadyAt - receivedAt;
       if (ws.readyState === WebSocket.OPEN) {
         if (requestId) {
-          pendingTiming = { requestId, url, archiveBytes: archive.byteLength, server: timings };
+          pendingTiming = { requestId, url, archiveBytes: archive.byteLength, server: timings, captureReason: reason };
         }
         ws.send(archive, { binary: true });
       }
@@ -323,7 +288,7 @@ wss.on("connection", (ws) => {
       const message = error instanceof Error ? error.message : "SKPファイルの取得に失敗しました";
       if (requestId) {
         console.info(JSON.stringify({
-          type: "skp-timing", requestId, url, server: timings, failure: message,
+          type: "skp-timing", requestId, url, server: timings, captureReason, failure: message,
         }));
       }
       if (ws.readyState === WebSocket.OPEN) {
