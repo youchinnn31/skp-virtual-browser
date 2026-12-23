@@ -12,8 +12,11 @@
   <body>
     <main>
       <h1>SKPプレビュー</h1>
-      <button id="receive-button" type="button">受信して保存</button>
-      <button id="draw-button" type="button" disabled>バッファから描画</button>
+      <form id="navigate-form">
+        <label for="navigate-url">URL</label>
+        <input id="navigate-url" type="url" placeholder="https://m.yahoo.co.jp/" required />
+        <button id="navigate-button" type="submit" disabled>URLを送信</button>
+      </form>
       <button id="delete-button" type="button">Canvasをリセットする</button>
       <p id="status" role="status">未受信</p>
       <canvas id="preview-canvas" width="390" height="7994"> </canvas>
