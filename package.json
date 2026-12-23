@@ -17,7 +17,8 @@
     "lint": "eslint src/**/*.ts",
     "format:check": "prettier . --check",
     "fix": "prettier . --write",
-    "dev": "npm run build-server && node dist/server/index.js"
+    "dev": "npm run build-server && node dist/server/index.js",
+    "measure:lcp-networkidle2": "node evaluation/measure-lcp-networkidle2.mjs"
   },
   "repository": {
     "type": "git",
