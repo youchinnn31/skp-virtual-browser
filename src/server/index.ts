@@ -156,7 +156,7 @@ wss.on("connection", (ws) => {
     logMissingClientTiming();
     void releasePage();
   });
-  async function preparePage(): Promise<void> {
+  async function preparePage(notifyReady = true): Promise<void> {
     try {
       const browser = await getBrave();
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -187,9 +187,10 @@ wss.on("connection", (ws) => {
         return;
       }
       page = newPage;
-      ws.send(JSON.stringify({ type: "ready" }));
+      if (notifyReady) ws.send(JSON.stringify({ type: "ready" }));
     } catch (error) {
       await releasePage();
+      if (!notifyReady) throw error;
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({
           type: "error",
@@ -273,14 +274,26 @@ wss.on("connection", (ws) => {
       startedCapture = true;
 
       if (!page || page.isClosed()) {
-        throw new Error("ブラウザのページを利用できません");
+        await releasePage();
+        await preparePage(false);
       }
+      if (!page) throw new Error("ブラウザのページを利用できません");
+
       const navigationStartedAt = performance.now();
       timings.serverRequestMs = navigationStartedAt - receivedAt;
-      const response = await page.goto(destination.href, {
-        waitUntil: "domcontentloaded",
-        timeout: 10_000,
+      const navigationOptions = { waitUntil: "domcontentloaded", timeout: 10_000 } as const;
+      const response = await page.goto(destination.href, navigationOptions).catch(async (error: unknown) => {
+        if (!(error instanceof Error) || !/detached frame|frame was detached/i.test(error.message)) {
+          throw error;
+        }
+
+        // 遷移中にフレームを失ったタブを破棄し、新しいタブで1回だけ再試行する。
+        await releasePage();
+        await preparePage(false);
+        if (!page) throw error;
+        return page.goto(destination.href, navigationOptions);
       });
+      if (!page) throw new Error("ブラウザのページを利用できません");
       timings.pageLoadMs = performance.now() - navigationStartedAt;
       if (response && !response.ok()) {
         throw new Error(`ページの読み込みに失敗しました (HTTP ${response.status()})`);
