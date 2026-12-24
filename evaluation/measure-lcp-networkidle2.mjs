@@ -1,7 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import puppeteer, { KnownDevices } from "puppeteer-core";
+import { KnownDevices } from "puppeteer-core";
+import { launchBraveWithShields } from "../src/server/launch-brave.ts";
 
 const sites = [
   ["Google", "https://www.google.com/"], ["Yahoo! JAPAN", "https://m.yahoo.co.jp/"],
@@ -257,11 +258,7 @@ function standardDeviation(values) {
   return Math.sqrt(values.reduce((sum, value) => sum + (value - average) ** 2, 0) / (values.length - 1));
 }
 
-const browser = await puppeteer.launch({
-  executablePath: bravePath,
-  headless: true,
-  args: ["--enable-gpu-benchmarking", "--no-sandbox"],
-});
+const browser = await launchBraveWithShields(bravePath);
 const trials = [];
 const registrations = [];
 const profileDb = new DatabaseSync(":memory:");
