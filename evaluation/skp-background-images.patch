@@ -1,0 +1,110 @@
+--- a/third_party/blink/public/web/web_paint_image_id.h
++++ b/third_party/blink/public/web/web_paint_image_id.h
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ 
+ #include <optional>
++#include <vector>
+ 
+ #include "third_party/blink/public/platform/web_common.h"
+ #include "v8/include/v8-forward.h"
+@@ -18,6 +19,10 @@
+     v8::Isolate* isolate,
+     v8::Local<v8::Value> value);
+ 
++BLINK_EXPORT std::vector<int64_t> GetBackgroundPaintImageIds(
++    v8::Isolate* isolate,
++    v8::Local<v8::Value> value);
++
+ }  // namespace blink
+ 
+ #endif  // THIRD_PARTY_BLINK_PUBLIC_WEB_WEB_PAINT_IMAGE_ID_H_
+--- a/third_party/blink/renderer/core/exported/web_element.cc
++++ b/third_party/blink/renderer/core/exported/web_element.cc
+@@ -81,7 +81,9 @@
+ #include "third_party/blink/renderer/core/layout/layout_view.h"
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/core/scroll/scroll_into_view_util.h"
++#include "third_party/blink/renderer/core/loader/resource/image_resource_content.h"
+ #include "third_party/blink/renderer/core/style/computed_style.h"
++#include "third_party/blink/renderer/core/style/style_image.h"
+ #include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
+ #include "third_party/blink/renderer/core/svg/graphics/svg_image_for_container.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+@@ -169,6 +171,36 @@
+     return std::nullopt;
+   }
+   return image->paint_image_id();
++}
++
++std::vector<int64_t> GetBackgroundPaintImageIds(v8::Isolate* isolate,
++                                                v8::Local<v8::Value> value) {
++  std::vector<int64_t> ids;
++  Element* element = V8Element::ToWrappable(isolate, value);
++  if (!element || !element->GetLayoutObject()) {
++    return ids;
++  }
++  const ComputedStyle* style = element->GetComputedStyle();
++  if (!style) {
++    return ids;
++  }
++  // Use the resource selected by Blink, including the active image-set entry.
++  for (const FillLayer* layer = &style->BackgroundLayers(); layer;
++       layer = layer->Next()) {
++    const StyleImage* background = layer->GetImage();
++    if (!background) {
++      continue;
++    }
++    const ImageResourceContent* resource = background->CachedImage();
++    if (!resource || !resource->IsLoaded()) {
++      continue;
++    }
++    const Image* image = resource->GetImage();
++    if (image && image->paint_image_id() != cc::PaintImage::kInvalidId) {
++      ids.push_back(image->paint_image_id());
++    }
++  }
++  return ids;
+ }
+ 
+ bool WebElement::IsFormControlElement() const {
+--- a/content/renderer/gpu_benchmarking_extension.h
++++ b/content/renderer/gpu_benchmarking_extension.h
+@@ -53,6 +53,7 @@
+   void SetRasterizeOnlyVisibleContent();
+ 
+   void GetPaintImageId(gin::Arguments* args);
++  void GetBackgroundPaintImageIds(gin::Arguments* args);
+   // 第3引数は一律品質、第4引数は画像IDごとの品質。
+   void PrintToSkPicture(v8::Isolate* isolate,
+                         const std::string& dirname,
+--- a/content/renderer/gpu_benchmarking_extension.cc
++++ b/content/renderer/gpu_benchmarking_extension.cc
+@@ -962,6 +962,8 @@
+       .SetMethod("setRasterizeOnlyVisibleContent",
+                  &GpuBenchmarking::SetRasterizeOnlyVisibleContent)
+       .SetMethod("getPaintImageId", &GpuBenchmarking::GetPaintImageId)
++      .SetMethod("getBackgroundPaintImageIds",
++                 &GpuBenchmarking::GetBackgroundPaintImageIds)
+       .SetMethod("printToSkPicture", &GpuBenchmarking::PrintToSkPicture)
+       .SetMethod("printPagesToSkPictures",
+                  &GpuBenchmarking::PrintPagesToSkPictures)
+@@ -1090,6 +1092,18 @@
+   }
+ }
+ 
++void GpuBenchmarking::GetBackgroundPaintImageIds(gin::Arguments* args) {
++  v8::Local<v8::Value> value;
++  if (!GetArg(args, &value)) {
++    return;
++  }
++  std::vector<std::string> ids;
++  for (int64_t id : blink::GetBackgroundPaintImageIds(args->isolate(), value)) {
++    ids.push_back(base::NumberToString(id));
++  }
++  args->Return(ids);
++}
++
+ void GpuBenchmarking::PrintToSkPicture(v8::Isolate* isolate,
+                                        const std::string& dirname,
+                                        bool viewport_only,

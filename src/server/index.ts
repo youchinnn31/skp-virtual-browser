@@ -2,15 +2,28 @@ import express from "express";
 import { resolve } from "node:path";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { parseArgs } from "node:util";
 import { KnownDevices } from "puppeteer-core";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
 import { WebSocket, WebSocketServer } from "ws";
-import { captureSkp } from "./capture-skp.js";
+import { captureSkp, validateWebpQuality } from "./capture-skp.js";
 import { launchBraveWithShields } from "./launch-brave.js";
 import { openLcpRepository } from "./lcp-repository.js";
 import { canCaptureResponse, installLcpNotifications, navigateForCapture } from "./navigate-for-capture.js";
 
 const app = express();
+const { values } = parseArgs({
+  options: { "webp-quality": { type: "string" } },
+});
+const qualityArg = values["webp-quality"];
+const webpQuality = qualityArg === undefined ? undefined : parseQuality(qualityArg);
+
+function parseQuality(value: string): number {
+  const quality = value.trim() ? Number(value) : NaN;
+  validateWebpQuality(quality);
+  return quality;
+}
+
 const port = Number(process.env.PORT ?? 3000);
 const publicDirectory = resolve(import.meta.dirname, "../../public");
 app.use(express.static(publicDirectory));
@@ -232,9 +245,14 @@ wss.on("connection", (ws) => {
       if (!page) throw new Error("ブラウザのページを利用できません");
 
       const profile = lcpRepository.find(destination.href);
+      const imageQualities = webpQuality === undefined
+        ? lcpRepository.findImageQualities(destination.href)
+        : undefined;
+      const measure = webpQuality === undefined && imageQualities === undefined;
+      const savedXPath = measure ? undefined : profile?.xpath;
       const navigationStartedAt = performance.now();
       timings.serverRequestMs = navigationStartedAt - receivedAt;
-      const navigation = await navigateForCapture(page, destination.href, profile?.xpath).catch(async (error: unknown) => {
+      const navigation = await navigateForCapture(page, destination.href, savedXPath).catch(async (error: unknown) => {
         if (!(error instanceof Error) || !/detached frame|frame was detached/i.test(error.message)) {
           throw error;
         }
@@ -243,7 +261,7 @@ wss.on("connection", (ws) => {
         await releasePage();
         await preparePage(false);
         if (!page) throw error;
-        return navigateForCapture(page, destination.href, profile?.xpath);
+        return navigateForCapture(page, destination.href, savedXPath);
       });
       if (!page) throw new Error("ブラウザのページを利用できません");
       timings.pageLoadMs = performance.now() - navigationStartedAt;
@@ -268,7 +286,16 @@ wss.on("connection", (ws) => {
       const captureStartedAt = performance.now();
       timings.navigationToCaptureStartMs = captureStartedAt - navigation.startedAt;
       timings.requestToCaptureStartMs = captureStartedAt - receivedAt;
-      const archivePath = await captureSkp(page, outputDirectory, timings);
+      const archivePath = await captureSkp(
+        page,
+        outputDirectory,
+        timings,
+        webpQuality,
+        imageQualities,
+        measure && reason === "networkidle2"
+          ? (profiles) => lcpRepository.saveMeasurements(destination.href, profiles)
+          : undefined,
+      );
       //zstdファイルをバイナリで送信する
       const archiveReadStartedAt = performance.now();
       const archive = await readFile(archivePath);

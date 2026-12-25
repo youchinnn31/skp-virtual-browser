@@ -1,0 +1,81 @@
+--- a/content/renderer/gpu_benchmarking_extension.cc
++++ b/content/renderer/gpu_benchmarking_extension.cc
+@@ -182,7 +182,9 @@
+   // Each layer in the tree is serialized into a separate skp file
+   // in the given directory.
+   // SKPファイルを取り出す関数
+-  bool Serialize(const cc::Layer* root_layer, bool viewport_only) {
++  bool Serialize(const cc::Layer* root_layer,
++                 bool viewport_only,
++                 float webp_quality) {
+     base::ListValue mappings;
+     const double device_scale =
+         root_layer->layer_tree_host()->device_scale_factor();
+@@ -246,19 +248,20 @@
+ 
+       SkSerialProcs procs{
+           // 画像データのWebP化（不可逆）
+-          .fImageProc = [](SkImage* img, void*) -> SkSerialReturnType {
++          .fImageProc = [](SkImage* img, void* context) -> SkSerialReturnType {
+             // 画像のエンコード
+             SkWebpEncoder::Options options;
+             // WebP化の設定
+             options.fCompression = SkWebpEncoder::Compression::kLossy;
+             // 画質の設定
+-            options.fQuality = 80.0f;  // WenPにエンコード
++            options.fQuality = *static_cast<float*>(context);
+             if (auto webp = SkWebpEncoder::Encode(nullptr, img, options);
+                 webp && !webp->isEmpty()) {
+               return webp;
+             }
+             return skia::EncodePngAsSkData(nullptr, img);
+           },
++          .fImageCtx = &webp_quality,
+           // フォント削除処理の追加(メンバを記述しない場合は、デフォルトでフォントを追加する)
+           .fTypefaceProc = [](SkTypeface* typeface,
+                               void*) -> SkSerialReturnType {
+@@ -892,7 +895,17 @@
+ // SKPファイルの抽出関数
+ void GpuBenchmarking::PrintToSkPicture(v8::Isolate* isolate,
+                                        const std::string& dirname,
+-                                       bool viewport_only) {
++                                       bool viewport_only,
++                                       gin::Arguments* args) {
++  double webp_quality = 80;
++  if (!GetOptionalArg(args, &webp_quality)) {
++    return;
++  }
++  if (!std::isfinite(webp_quality) || webp_quality < 0 || webp_quality > 100) {
++    args->ThrowTypeError("WebP quality must be between 0 and 100");
++    return;
++  }
++
+   GpuBenchmarkingContext context(render_frame_.get());
+ 
+   const cc::Layer* root_layer = context.layer_tree_host()->root_layer();
+@@ -913,7 +926,8 @@
+ 
+   SkPictureSerializer serializer(dirpath);
+   // Serializeは実際にSKPを取り出す処理内容
+-  if (!serializer.Serialize(root_layer, viewport_only)) {
++  if (!serializer.Serialize(root_layer, viewport_only,
++                            static_cast<float>(webp_quality))) {
+     isolate->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
+         isolate, "SKP or layer metadata export failed")));
+   }
+--- a/content/renderer/gpu_benchmarking_extension.h
++++ b/content/renderer/gpu_benchmarking_extension.h
+@@ -49,10 +49,11 @@
+   void SetNeedsDisplayOnAllLayers();
+   void SetRasterizeOnlyVisibleContent();
+ 
+-  // viewport_onlyの追加
++  // 第3引数のWebP品質は省略時に80を使用する。
+   void PrintToSkPicture(v8::Isolate* isolate,
+                         const std::string& dirname,
+-                        bool viewport_only);
++                        bool viewport_only,
++                        gin::Arguments* args);
+   void PrintPagesToSkPictures(v8::Isolate* isolate,
+                               const std::string& filename);
+   void PrintPagesToXPS(v8::Isolate* isolate, const std::string& filename);
