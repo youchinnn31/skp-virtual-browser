@@ -17,7 +17,9 @@
     "lint": "eslint src/**/*.ts",
     "format:check": "prettier . --check",
     "fix": "prettier . --write",
-    "dev": "npm run build-server && node dist/server/index.js"
+    "dev": "npm run build-server && node dist/server/index.js",
+    "measure:lcp-networkidle2": "node evaluation/measure-lcp-networkidle2.mjs",
+    "measure:brave": "node evaluation/measure-brave.mjs"
   },
   "repository": {
     "type": "git",
@@ -36,6 +38,7 @@
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
+    "node": "^24.24.0",
     "prettier": "3.10.2",
     "typescript": "~6.0.0",
     "typescript-eslint": "^8.74.0"

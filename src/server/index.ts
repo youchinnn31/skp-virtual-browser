@@ -2,10 +2,11 @@ import express from "express";
 import { resolve } from "node:path";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import puppeteer, { KnownDevices } from "puppeteer-core";
+import { KnownDevices } from "puppeteer-core";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
 import { WebSocket, WebSocketServer } from "ws";
 import { captureSkp } from "./capture-skp.js";
+import { launchBraveWithShields } from "./launch-brave.js";
 import { openLcpRepository } from "./lcp-repository.js";
 import { canCaptureResponse, installLcpNotifications, navigateForCapture } from "./navigate-for-capture.js";
 
@@ -52,11 +53,7 @@ async function launchBrave(): Promise<Browser> {
     throw new Error("BRAVE_PATH が設定されていません");
   }
 
-  return puppeteer.launch({
-    executablePath,
-    headless: true,
-    args: ["--enable-gpu-benchmarking", "--no-sandbox"],
-  });
+  return launchBraveWithShields(executablePath);
 }
 
 //Braveの起動関数を呼ぶ
