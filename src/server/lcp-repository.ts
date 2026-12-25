@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { LcpCandidate } from "./page-lcp.js";
+import { validateWebpQuality, type ImageQualities } from "./capture-skp.js";
+import type { ImageProfile } from "./webp-quality.js";
 
 interface LcpProfile {
   xpath: string | null;
@@ -15,9 +17,53 @@ export function openLcpRepository(filename: string) {
       size REAL,
       start_time REAL,
       saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    )
+    );
+    CREATE TABLE IF NOT EXISTS image_webp_profiles (
+      url TEXT NOT NULL,
+      xpath TEXT NOT NULL,
+      quality REAL CHECK (quality BETWEEN 0 AND 100),
+      PRIMARY KEY (url, xpath)
+    );
+    CREATE TABLE IF NOT EXISTS image_webp_runs (
+      url TEXT PRIMARY KEY,
+      includes_backgrounds INTEGER NOT NULL DEFAULT 1,
+      measured_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS image_webp_measurements (
+      url TEXT NOT NULL,
+      xpath TEXT NOT NULL,
+      sk_image_id TEXT NOT NULL,
+      width INTEGER NOT NULL,
+      height INTEGER NOT NULL,
+      quality INTEGER NOT NULL,
+      score REAL NOT NULL,
+      bytes INTEGER NOT NULL,
+      PRIMARY KEY (url, xpath, sk_image_id, quality)
+    );
   `);
+  // 旧DBの計測はimgだけが対象。再計測が成功するまで旧結果を保持する。
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('image_webp_runs') WHERE name = 'includes_backgrounds'").get()) {
+    db.exec("ALTER TABLE image_webp_runs ADD COLUMN includes_backgrounds INTEGER NOT NULL DEFAULT 0");
+  }
   const find = db.prepare("SELECT xpath FROM lcp_profiles WHERE url = ?");
+  const findImages = db.prepare("SELECT xpath, quality FROM image_webp_profiles WHERE url = ?");
+  const findRun = db.prepare("SELECT includes_backgrounds FROM image_webp_runs WHERE url = ?");
+  const startRun = db.prepare(`
+    INSERT INTO image_webp_runs (url, includes_backgrounds) VALUES (?, 1)
+    ON CONFLICT(url) DO UPDATE SET includes_backgrounds = 1, measured_at = CURRENT_TIMESTAMP
+    WHERE image_webp_runs.includes_backgrounds = 0
+  `);
+  const clearProfiles = db.prepare("DELETE FROM image_webp_profiles WHERE url = ?");
+  const clearMeasurements = db.prepare("DELETE FROM image_webp_measurements WHERE url = ?");
+  const saveMeasurement = db.prepare(`
+    INSERT OR IGNORE INTO image_webp_measurements
+      (url, xpath, sk_image_id, width, height, quality, score, bytes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const saveImage = db.prepare(`
+    INSERT INTO image_webp_profiles (url, xpath, quality) VALUES (?, ?, ?)
+    ON CONFLICT(url, xpath) DO UPDATE SET quality = excluded.quality
+  `);
   const insert = db.prepare(`
     INSERT INTO lcp_profiles (url, final_url, xpath, size, start_time)
     VALUES (?, ?, ?, ?, ?)
@@ -25,6 +71,42 @@ export function openLcpRepository(filename: string) {
   `);
 
   return {
+    findImageQualities(url: string): ImageQualities | undefined {
+      const run = findRun.get(url);
+      if (run?.includes_backgrounds === 0) return undefined;
+      const rows = findImages.all(url) as { xpath: string; quality: number | null }[];
+      if (!rows.length && !run) return undefined;
+      return Object.fromEntries(rows.map(({ xpath, quality }) => [xpath, quality]));
+    },
+    saveImageQuality(url: string, xpath: string, quality: number | null): void {
+      if (quality !== null) validateWebpQuality(quality);
+      saveImage.run(url, xpath, quality);
+    },
+    saveMeasurements(url: string, profiles: ImageProfile[]): void {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        // 同じURLを同時に開いた場合は、先に完了した計測結果を使う。
+        if (startRun.run(url).changes) {
+          clearProfiles.run(url);
+          clearMeasurements.run(url);
+          for (const profile of profiles) {
+            saveImage.run(url, profile.xpath, profile.quality);
+            for (const image of profile.images) {
+              for (const candidate of image.candidates) {
+                saveMeasurement.run(
+                  url, profile.xpath, image.skImageId, image.width, image.height,
+                  candidate.quality, candidate.score, candidate.bytes,
+                );
+              }
+            }
+          }
+        }
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
     find(url: string): LcpProfile | undefined {
       return find.get(url) as LcpProfile | undefined;
     },

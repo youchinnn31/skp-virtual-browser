@@ -1,0 +1,342 @@
+--- a/content/renderer/gpu_benchmarking_extension.cc
++++ b/content/renderer/gpu_benchmarking_extension.cc
+@@ -181,6 +181,55 @@
+   raw_ptr<const ImageQualities> qualities;
+   cc::SkpImageOrigins origins;
+   base::ListValue images;
++  base::FilePath samples;
++
++  base::FilePath SamplePath(uint32_t id, int quality) const {
++    const std::string name = base::NumberToString(id);
++    return samples.AppendASCII(quality == 0
++                                   ? name + ".png"
++                                   : name + "-" + base::NumberToString(quality) + ".webp");
++  }
++
++  // Use the exact SkImage after clipping and resizing, before lossy encoding.
++  SkSerialReturnType Measure(SkImage* image) {
++    const uint32_t id = image->uniqueID();
++    auto found = origins.find(id);
++    if (found == origins.end() || image->width() < 8 || image->height() < 8) {
++      return nullptr;
++    }
++    for (int64_t paint_id : found->second) {
++      if (!qualities->contains(paint_id)) {
++        return nullptr;
++      }
++    }
++    auto reference = skia::EncodePngAsSkData(nullptr, image);
++    if (!reference || !base::WriteFile(SamplePath(id, 0),
++                                       std::string_view(static_cast<const char*>(reference->data()), reference->size()))) {
++      return nullptr;
++    }
++    SkWebpEncoder::Options options;
++    options.fCompression = SkWebpEncoder::Compression::kLossy;
++    for (int quality = 10; quality <= 100; quality += 10) {
++      options.fQuality = quality;
++      auto candidate = SkWebpEncoder::Encode(nullptr, image, options);
++      if (!candidate || candidate->isEmpty() ||
++          !base::WriteFile(SamplePath(id, quality),
++                           std::string_view(static_cast<const char*>(candidate->data()), candidate->size()))) {
++        return reference;
++      }
++    }
++    base::DictValue entry;
++    entry.Set("skImageId", base::NumberToString(id));
++    base::ListValue ids;
++    for (int64_t paint_id : found->second) {
++      ids.Append(base::NumberToString(paint_id));
++    }
++    entry.Set("paintImageIds", std::move(ids));
++    entry.Set("width", image->width());
++    entry.Set("height", image->height());
++    images.Append(std::move(entry));
++    return reference;
++  }
+ 
+   std::optional<float> QualityFor(uint32_t image_id) const {
+     if (!qualities) {
+@@ -207,7 +256,20 @@
+     options.fCompression = quality ? SkWebpEncoder::Compression::kLossy
+                                    : SkWebpEncoder::Compression::kLossless;
+     options.fQuality = quality.value_or(100);
+-    auto data = SkWebpEncoder::Encode(nullptr, image, options);
++    sk_sp<SkData> data;
++    if (!samples.empty() && quality) {
++      // Embed the measured candidate verbatim in the original picture.
++      const auto path = SamplePath(image->uniqueID(), static_cast<int>(*quality));
++      data = SkData::MakeFromFileName(path.MaybeAsASCII().c_str());
++      if (!data || data->isEmpty()) {
++        quality.reset();
++        options.fCompression = SkWebpEncoder::Compression::kLossless;
++        options.fQuality = 100;
++      }
++    }
++    if (!data || data->isEmpty()) {
++      data = SkWebpEncoder::Encode(nullptr, image, options);
++    }
+     const bool webp = data && !data->isEmpty();
+     if (!webp) {
+       data = skia::EncodePngAsSkData(nullptr, image);
+@@ -235,10 +297,12 @@
+   }
+ };
+ 
++}  // namespace
++
+ class SkPictureSerializer {
+  public:
+   explicit SkPictureSerializer(const base::FilePath& dirpath)
+-      : dirpath_(dirpath), layer_id_(0) {
++      : dirpath_(dirpath) {
+     // Let skia register known effect subclasses. This basically enables
+     // reflection on those subclasses required for picture serialization.
+     SkiaBenchmarking::Initialize();
+@@ -248,11 +312,10 @@
+   // Each layer in the tree is serialized into a separate skp file
+   // in the given directory.
+   // SKPファイルを取り出す関数
+-  bool Serialize(const cc::Layer* root_layer,
++  bool Record(const cc::Layer* root_layer,
+                  bool viewport_only,
+                  float webp_quality,
+                  const ImageQualities* qualities) {
+-    base::ListValue mappings;
+     const double device_scale =
+         root_layer->layer_tree_host()->device_scale_factor();
+     if (!std::isfinite(device_scale) || device_scale <= 0) {
+@@ -269,7 +332,7 @@
+     // 複数レイヤーの親であるroot_layerから、レイヤー全体の情報を管理しているlayer_tree_hostを取得
+     // layer_tree_hostはすべてのレイヤーを木構造で管理している
+     for (auto* layer : *root_layer->layer_tree_host()) {
+-      ImageEncoding encoding{webp_quality, qualities, {}, {}};
++      ImageEncoding encoding{webp_quality, qualities, {}, {}, {}};
+       auto tracking = cc::TrackSkpImageOrigins(
+           qualities ? &encoding.origins : nullptr);
+       sk_sp<const SkPicture> picture = layer->GetPicture();
+@@ -306,13 +369,77 @@
+           }
+         }
+       }
++      // GetPicture and ScreenSpaceTransform are read for the same layer in
++      // this renderer task. No filename/order or raster-image inference.
++      double matrix[16];
++      layer->ScreenSpaceTransform().GetColMajor(matrix);
++      base::ListValue transform;
++      for (double value : matrix) {
++        if (!std::isfinite(value)) {
++          return false;
++        }
++        transform.Append(value);
++      }
++      base::ListValue bounds;
++      bounds.Append(picture->cullRect().left());
++      bounds.Append(picture->cullRect().top());
++      bounds.Append(picture->cullRect().right());
++      bounds.Append(picture->cullRect().bottom());
++      base::DictValue entry;
++
++      entry.Set("layerId", base::NumberToString(layer->id()));
++      entry.Set("bounds", std::move(bounds));
++      entry.Set("screenSpaceTransform", std::move(transform));
++      layers_.push_back({std::move(picture), std::move(encoding), std::move(entry)});
++    }
++    device_scale_ = device_scale;
++    return true;
++  }
++
++  const base::FilePath& directory() const { return dirpath_; }
++
++  bool PrepareSamples() {
++    const auto directory = dirpath_.AppendASCII("samples");
++    if (!base::CreateDirectory(directory)) {
++      return false;
++    }
++    base::ListValue samples;
++    for (auto& layer : layers_) {
++      layer.encoding.samples = directory;
++      SkSerialProcs procs{
++          .fImageProc = [](SkImage* image, void* context) -> SkSerialReturnType {
++            return static_cast<ImageEncoding*>(context)->Measure(image);
++          },
++          .fImageCtx = &layer.encoding,
++      };
++      SkNullWStream sink;
++      layer.picture->serialize(&sink, &procs);
++      for (auto& entry : layer.encoding.images) {
++        samples.Append(std::move(entry));
++      }
++      layer.encoding.images.clear();
++      // The initial settings belong to the first JS call.
++      layer.encoding.qualities = nullptr;
++    }
++    auto json = base::WriteJson(samples);
++    return json && base::WriteFile(directory.AppendASCII("images.json"), *json);
++  }
++
++  bool Write(const ImageQualities* qualities) {
++    base::ListValue mappings;
++    int layer_id = 0;
++    for (auto& layer : layers_) {
++      auto& picture = layer.picture;
++      auto& encoding = layer.encoding;
++      encoding.qualities = qualities;
++      auto& entry = layer.entry;
+       // Serialize picture to file.
+       // TODO(alokp): Note that for this to work Chrome needs to be launched
+       // with
+       // --no-sandbox command-line flag. Get rid of this limitation.
+       // CRBUG: 139640.
+       std::string filename =
+-          "layer_" + base::NumberToString(layer_id_++) + ".skp";
++          "layer_" + base::NumberToString(layer_id++) + ".skp";
+       std::string filepath = dirpath_.AppendASCII(filename).MaybeAsASCII();
+       DCHECK(!filepath.empty());
+       SkFILEWStream file(filepath.c_str());
+@@ -339,31 +466,11 @@
+       }
+       file.fsync();
+ 
+-      // GetPicture and ScreenSpaceTransform are read for the same layer in
+-      // this renderer task. No filename/order or raster-image inference.
+-      double matrix[16];
+-      layer->ScreenSpaceTransform().GetColMajor(matrix);
+-      base::ListValue transform;
+-      for (double value : matrix) {
+-        if (!std::isfinite(value)) {
+-          return false;
+-        }
+-        transform.Append(value);
+-      }
+-      base::ListValue bounds;
+-      bounds.Append(picture->cullRect().left());
+-      bounds.Append(picture->cullRect().top());
+-      bounds.Append(picture->cullRect().right());
+-      bounds.Append(picture->cullRect().bottom());
+-      base::DictValue entry;
+       entry.Set("file", filename);
+       if (qualities) {
+         entry.Set("images", std::move(encoding.images));
+       }
+-      entry.Set("layerId", base::NumberToString(layer->id()));
+       entry.Set("sizeBytes", static_cast<double>(data->size()));
+-      entry.Set("bounds", std::move(bounds));
+-      entry.Set("screenSpaceTransform", std::move(transform));
+       mappings.Append(std::move(entry));
+     }
+     base::DictValue manifest;
+@@ -371,12 +478,13 @@
+     manifest.Set("producer", "gpuBenchmarking.printToSkPicture");
+     manifest.Set("coordinateSpace", "device-viewport");
+     manifest.Set("matrixOrder", "column-major");
+-    manifest.Set("deviceScaleFactor", device_scale);
++    manifest.Set("deviceScaleFactor", device_scale_);
+     manifest.Set("layers", std::move(mappings));
+     auto json = base::WriteJson(manifest);
+     if (!json) {
+       return false;
+     }
++    const auto manifest_path = dirpath_.AppendASCII("skp-layer-map.json");
+     SkFILEWStream mapping_file(manifest_path.MaybeAsASCII().c_str());
+     if (!mapping_file.isValid() ||
+         !mapping_file.write(json->data(), json->size())) {
+@@ -388,8 +496,16 @@
+ 
+  private:
+   base::FilePath dirpath_;
+-  int layer_id_;
++  struct LayerSnapshot {
++    sk_sp<const SkPicture> picture;
++    ImageEncoding encoding;
++    base::DictValue entry;
++  };
++  std::vector<LayerSnapshot> layers_;
++  double device_scale_ = 1;
+ };
++
++namespace {
+ 
+ template <typename T>
+ bool GetArg(gin::Arguments* args, T* value) {
+@@ -1013,6 +1129,23 @@
+     }
+   }
+ 
++  std::string phase;
++  if (!GetOptionalArg(args, &phase)) {
++    return;
++  }
++  if (!phase.empty() && (!qualities || (phase != "measure" && phase != "finish"))) {
++    args->ThrowTypeError("Expected image settings and a valid measurement phase");
++    return;
++  }
++  if (phase == "finish") {
++    auto snapshot = std::move(pending_snapshot_);
++    if (!snapshot || snapshot->directory() != base::FilePath::FromUTF8Unsafe(dirname) ||
++        !snapshot->Write(&*qualities)) {
++      args->ThrowError();
++    }
++    return;
++  }
++  pending_snapshot_.reset();
+   GpuBenchmarkingContext context(render_frame_.get());
+ 
+   const cc::Layer* root_layer = context.layer_tree_host()->root_layer();
+@@ -1031,13 +1164,23 @@
+     return;
+   }
+ 
+-  SkPictureSerializer serializer(dirpath);
+-  // Serializeは実際にSKPを取り出す処理内容
+-  if (!serializer.Serialize(root_layer, viewport_only,
+-                            static_cast<float>(webp_quality),
+-                            qualities ? &*qualities : nullptr)) {
+-    isolate->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
+-        isolate, "SKP or layer metadata export failed")));
++  auto serializer = std::make_unique<SkPictureSerializer>(dirpath);
++  const auto* settings_map = qualities ? &*qualities : nullptr;
++  if (!serializer->Record(root_layer, viewport_only,
++                          static_cast<float>(webp_quality), settings_map)) {
++    args->ThrowError();
++    return;
++  }
++  if (phase == "measure") {
++    if (!serializer->PrepareSamples()) {
++      args->ThrowError();
++      return;
++    }
++    pending_snapshot_ = std::move(serializer);
++    return;
++  }
++  if (!serializer->Write(settings_map)) {
++    args->ThrowError();
+   }
+ }
+ 
+--- a/content/renderer/gpu_benchmarking_extension.h
++++ b/content/renderer/gpu_benchmarking_extension.h
+@@ -4,6 +4,8 @@
+ 
+ #ifndef CONTENT_RENDERER_GPU_BENCHMARKING_EXTENSION_H_
+ #define CONTENT_RENDERER_GPU_BENCHMARKING_EXTENSION_H_
++
++#include <memory>
+ 
+ #include "base/memory/weak_ptr.h"
+ #include "content/common/input/input_injector.mojom.h"
+@@ -22,6 +24,7 @@
+ namespace content {
+ 
+ class RenderFrameImpl;
++class SkPictureSerializer;
+ 
+ // gin class for gpu benchmarking
+ class GpuBenchmarking : public gin::Wrappable<GpuBenchmarking> {
+@@ -125,6 +128,7 @@
+ 
+   const gin::WrapperInfo* wrapper_info() const override;
+ 
++  std::unique_ptr<SkPictureSerializer> pending_snapshot_;
+   base::WeakPtr<RenderFrameImpl> render_frame_;
+   mojo::Remote<mojom::InputInjector> input_injector_;
+ };

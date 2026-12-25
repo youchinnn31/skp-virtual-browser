@@ -8,6 +8,10 @@ fi
 
 src=$(realpath "$1")
 patch=$(realpath "$2")
+webp_patch=$(realpath "$(dirname "$0")/skp-webp-quality.patch")
+image_patch=$(realpath "$(dirname "$0")/skp-image-quality.patch")
+measure_patch=$(realpath "$(dirname "$0")/skp-measure-quality.patch")
+background_patch=$(realpath "$(dirname "$0")/skp-background-images.patch")
 cd "$src"
 if [[ $(node -p "require('./brave/package.json').version") != 1.97.59 ]] ||
    [[ $(node -p "require('./brave/package.json').config.projects.chrome.tag") != 155.0.8059.85 ]]; then
@@ -17,12 +21,30 @@ fi
 command -v pnpm >/dev/null
 
 # getSKP のパッチを初回だけ適用する。再ビルド時は適用済みの差分を確認する。
-if ! git apply --reverse --check "$patch" 2>/dev/null; then
-  sha256sum --check <<'EOF'
+if ! git apply --reverse --check "$background_patch" 2>/dev/null &&
+   ! git apply --reverse --check "$measure_patch" 2>/dev/null &&
+   ! git apply --reverse --check "$image_patch" 2>/dev/null &&
+   ! git apply --reverse --check "$webp_patch" 2>/dev/null; then
+  if ! git apply --reverse --check "$patch" 2>/dev/null; then
+    sha256sum --check <<'EOF'
 5da192f4eff6ec07e75ea5acd833ef4b12d2d9a43e18c710cbb0cae80173099f  content/renderer/gpu_benchmarking_extension.cc
 EOF
-  git apply --check "$patch"
-  git apply "$patch"
+    git apply --check "$patch"
+    git apply "$patch"
+  fi
+  if grep -q 'SkWebpEncoder' content/renderer/gpu_benchmarking_extension.cc; then
+    git apply "$webp_patch"
+  fi
+fi
+if grep -q 'SkWebpEncoder' content/renderer/gpu_benchmarking_extension.cc &&
+   ! git apply --reverse --check "$background_patch" 2>/dev/null; then
+  if ! git apply --reverse --check "$measure_patch" 2>/dev/null; then
+    if ! git apply --reverse --check "$image_patch" 2>/dev/null; then
+      git apply "$image_patch"
+    fi
+    git apply "$measure_patch"
+  fi
+  git apply "$background_patch"
 fi
 
 cd brave

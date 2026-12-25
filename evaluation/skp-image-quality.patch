@@ -1,0 +1,431 @@
+--- /dev/null
++++ b/cc/paint/skp_image_origins.h
+@@ -0,0 +1,26 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CC_PAINT_SKP_IMAGE_ORIGINS_H_
++#define CC_PAINT_SKP_IMAGE_ORIGINS_H_
++
++#include <stdint.h>
++
++#include <map>
++#include <set>
++
++#include "base/auto_reset.h"
++#include "cc/paint/paint_export.h"
++
++namespace cc {
++
++// Only active while recording a single layer for SKP export. One SkImage may
++// be shared by multiple paint operations.
++using SkpImageOrigins = std::map<uint32_t, std::set<int64_t>>;
++CC_PAINT_EXPORT base::AutoReset<SkpImageOrigins*> TrackSkpImageOrigins(
++    SkpImageOrigins* origins);
++
++}  // namespace cc
++
++#endif  // CC_PAINT_SKP_IMAGE_ORIGINS_H_
+--- /dev/null
++++ b/third_party/blink/public/web/web_paint_image_id.h
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_PUBLIC_WEB_WEB_PAINT_IMAGE_ID_H_
++#define THIRD_PARTY_BLINK_PUBLIC_WEB_WEB_PAINT_IMAGE_ID_H_
++
++#include <stdint.h>
++
++#include <optional>
++
++#include "third_party/blink/public/platform/web_common.h"
++#include "v8/include/v8-forward.h"
++
++namespace blink {
++
++BLINK_EXPORT std::optional<int64_t> GetPaintImageId(
++    v8::Isolate* isolate,
++    v8::Local<v8::Value> value);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_PUBLIC_WEB_WEB_PAINT_IMAGE_ID_H_
+--- a/third_party/blink/renderer/core/exported/web_element.cc
++++ b/third_party/blink/renderer/core/exported/web_element.cc
+@@ -38,6 +38,7 @@
+ #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
+ #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom-blink.h"
+ #include "third_party/blink/public/web/web_label_element.h"
++#include "third_party/blink/public/web/web_paint_image_id.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_element.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_scroll_behavior.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_scroll_to_options.h"
+@@ -69,6 +70,7 @@
+ #include "third_party/blink/renderer/core/html/forms/html_label_element.h"
+ #include "third_party/blink/renderer/core/html/forms/text_control_element.h"
+ #include "third_party/blink/renderer/core/html/html_element.h"
++#include "third_party/blink/renderer/core/html/html_image_element.h"
+ #include "third_party/blink/renderer/core/html_names.h"
+ #include "third_party/blink/renderer/core/intersection_observer/intersection_observer.h"
+ #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h"
+@@ -154,6 +156,19 @@
+                                    v8::Local<v8::Value> value) {
+   Element* element = V8Element::ToWrappable(isolate, value);
+   return WebElement(element);
++}
++
++std::optional<int64_t> GetPaintImageId(v8::Isolate* isolate,
++                                       v8::Local<v8::Value> value) {
++  Element* element = V8Element::ToWrappable(isolate, value);
++  if (!IsA<HTMLImageElement>(element)) {
++    return std::nullopt;
++  }
++  Image* image = element->ImageContents();
++  if (!image || image->paint_image_id() == cc::PaintImage::kInvalidId) {
++    return std::nullopt;
++  }
++  return image->paint_image_id();
+ }
+ 
+ bool WebElement::IsFormControlElement() const {
+--- a/cc/paint/paint_op.cc
++++ b/cc/paint/paint_op.cc
+@@ -32,6 +32,7 @@
+ #include "cc/paint/paint_op_writer.h"
+ #include "cc/paint/paint_record.h"
+ #include "cc/paint/skottie_serialization_history.h"
++#include "cc/paint/skp_image_origins.h"
+ #include "cc/paint/tone_map_util.h"
+ #include "skia/ext/draw_gainmap_image.h"
+ #include "third_party/skia/include/core/SkAnnotation.h"
+@@ -59,6 +60,23 @@
+ namespace cc {
+ namespace {
+ 
++thread_local SkpImageOrigins* skp_image_origins = nullptr;
++
++void RecordSkpImage(int64_t paint_id, const SkImage* image) {
++  if (skp_image_origins) {
++    (*skp_image_origins)[image->uniqueID()].insert(paint_id);
++  }
++}
++
++}  // namespace
++
++base::AutoReset<SkpImageOrigins*> TrackSkpImageOrigins(
++    SkpImageOrigins* origins) {
++  return base::AutoReset(&skp_image_origins, origins);
++}
++
++namespace {
++
+ BASE_FEATURE(kUseLitePaintOps, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // 画面端の切り出しと分けて、画面内画像の縮小を比較できるようにする。
+@@ -137,7 +155,8 @@
+ }
+ 
+ // 画面内の画像を縮小するか、画面端の画像を切り出せたときに true を返す。
+-bool DrawImageRectSubset(SkCanvas* canvas,
++bool DrawImageRectSubset(int64_t paint_id,
++                         SkCanvas* canvas,
+                          const SkImage* image,
+                          const SkRect& src,
+                          const SkRect& dst,
+@@ -246,6 +265,7 @@
+     }
+ 
+     // 縮小済みの画像を元の位置へ描き、描画設定はここで適用する。
++    RecordSkpImage(paint_id, cropped_image.get());
+     DrawImageRect(canvas, cropped_image.get(),
+                   SkRect::Make(cropped_image->dimensions()),
+                   MapRect(*device_to_local, SkRect::Make(raster_bounds)),
+@@ -289,6 +309,7 @@
+   const SkMatrix src_to_dst = SkMatrix::RectToRect(src, dst);
+   // 部分画像を元と同じ位置・倍率で描けるよう描画先を補正する。
+   const SkRect cropped_dst = MapRect(src_to_dst, SkRect::Make(subset));
++  RecordSkpImage(paint_id, cropped_image.get());
+   // 等倍の部分画像を記録用 Canvas に描画する。
+   DrawImageRect(canvas, cropped_image.get(),
+                 SkRect::Make(cropped_image->dimensions()), cropped_dst,
+@@ -1577,6 +1598,7 @@
+           ComputeEffectiveHdrHeadroom(flags, params));
+     }
+   }
++  RecordSkpImage(op->image.stable_id(), sk_image.get());
+   SkTiledImageUtils::DrawImage(canvas, sk_image.get(), op->left, op->top,
+                                sampling, &paint);
+ }
+@@ -1706,6 +1728,7 @@
+         ToneMapUtil::AddGlobalToneMapFilterToPaint(
+             tonemap_paint, sk_image.get(), op->image.hdr_metadata_,
+             ComputeEffectiveHdrHeadroom(flags, params));
++        RecordSkpImage(op->image.stable_id(), sk_image.get());
+         DrawImageRect(c, sk_image.get(), adjusted_src, op->dst, sampling,
+                       &tonemap_paint, op->constraint);
+         return;
+@@ -1715,11 +1738,13 @@
+     // ビューポート記録で、ゲインマップやルーパーを使わない画像の切り出しを試す。
+     if (params.crop_images_to_clip && !params.image_provider &&
+         !gainmap_sk_image && !flags->getLooper() &&
+-        DrawImageRectSubset(c, sk_image.get(), adjusted_src, op->dst, sampling,
+-                            p, op->constraint)) {
++        DrawImageRectSubset(op->image.stable_id(), c, sk_image.get(),
++                            adjusted_src, op->dst, sampling, p,
++                            op->constraint)) {
+       return;
+     }
+ 
++    RecordSkpImage(op->image.stable_id(), sk_image.get());
+     DrawImageRect(c, sk_image.get(), adjusted_src, op->dst, sampling, &p,
+                   op->constraint);
+   };
+--- a/content/renderer/gpu_benchmarking_extension.h
++++ b/content/renderer/gpu_benchmarking_extension.h
+@@ -49,7 +49,8 @@
+   void SetNeedsDisplayOnAllLayers();
+   void SetRasterizeOnlyVisibleContent();
+ 
+-  // 第3引数のWebP品質は省略時に80を使用する。
++  void GetPaintImageId(gin::Arguments* args);
++  // 第3引数は一律品質、第4引数は画像IDごとの品質。
+   void PrintToSkPicture(v8::Isolate* isolate,
+                         const std::string& dirname,
+                         bool viewport_only,
+--- a/content/renderer/gpu_benchmarking_extension.cc
++++ b/content/renderer/gpu_benchmarking_extension.cc
+@@ -7,7 +7,10 @@
+ 
+ #include <stddef.h>
+ 
++#include <algorithm>
+ #include <cmath>
++#include <map>
++#include <optional>
+ #include <memory>
+ #include <string>
+ #include <string_view>
+@@ -30,6 +33,7 @@
+ #include "build/build_config.h"
+ #include "cc/layers/layer.h"
+ #include "cc/paint/skia_paint_canvas.h"
++#include "cc/paint/skp_image_origins.h"
+ #include "cc/trees/layer_tree_host.h"
+ #include "content/common/input/actions_parser.h"
+ #include "content/common/input/input_injector.mojom.h"
+@@ -62,6 +66,7 @@
+ #include "third_party/blink/public/web/web_frame_widget.h"
+ #include "third_party/blink/public/web/web_image_cache.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
++#include "third_party/blink/public/web/web_paint_image_id.h"
+ #include "third_party/blink/public/web/web_print_params.h"
+ #include "third_party/blink/public/web/web_settings.h"
+ #include "third_party/blink/public/web/web_view.h"
+@@ -169,6 +174,67 @@
+ }
+ 
+ // SKPファイルの抽出を定義するクラス
++using ImageQualities = std::map<int64_t, std::optional<float>>;
++
++struct ImageEncoding {
++  float default_quality;
++  raw_ptr<const ImageQualities> qualities;
++  cc::SkpImageOrigins origins;
++  base::ListValue images;
++
++  std::optional<float> QualityFor(uint32_t image_id) const {
++    if (!qualities) {
++      return default_quality;
++    }
++    auto found = origins.find(image_id);
++    if (found == origins.end()) {
++      return std::nullopt;
++    }
++    float quality = 0;
++    for (int64_t id : found->second) {
++      auto entry = qualities->find(id);
++      if (entry == qualities->end() || !entry->second) {
++        return std::nullopt;
++      }
++      quality = std::max(quality, *entry->second);
++    }
++    return quality;
++  }
++
++  SkSerialReturnType Encode(SkImage* image) {
++    auto quality = QualityFor(image->uniqueID());
++    SkWebpEncoder::Options options;
++    options.fCompression = quality ? SkWebpEncoder::Compression::kLossy
++                                   : SkWebpEncoder::Compression::kLossless;
++    options.fQuality = quality.value_or(100);
++    auto data = SkWebpEncoder::Encode(nullptr, image, options);
++    const bool webp = data && !data->isEmpty();
++    if (!webp) {
++      data = skia::EncodePngAsSkData(nullptr, image);
++    }
++    if (qualities && data) {
++      base::DictValue entry;
++      entry.Set("skImageId", base::NumberToString(image->uniqueID()));
++      base::ListValue ids;
++      auto found = origins.find(image->uniqueID());
++      if (found != origins.end()) {
++        for (int64_t id : found->second) {
++          ids.Append(base::NumberToString(id));
++        }
++      }
++      entry.Set("paintImageIds", std::move(ids));
++      entry.Set("width", image->width());
++      entry.Set("height", image->height());
++      entry.Set("format", webp ? "webp" : "png");
++      entry.Set("quality", webp && quality ? base::Value(*quality)
++                                           : base::Value());
++      entry.Set("sizeBytes", static_cast<double>(data->size()));
++      images.Append(std::move(entry));
++    }
++    return data;
++  }
++};
++
+ class SkPictureSerializer {
+  public:
+   explicit SkPictureSerializer(const base::FilePath& dirpath)
+@@ -184,7 +250,8 @@
+   // SKPファイルを取り出す関数
+   bool Serialize(const cc::Layer* root_layer,
+                  bool viewport_only,
+-                 float webp_quality) {
++                 float webp_quality,
++                 const ImageQualities* qualities) {
+     base::ListValue mappings;
+     const double device_scale =
+         root_layer->layer_tree_host()->device_scale_factor();
+@@ -202,6 +269,9 @@
+     // 複数レイヤーの親であるroot_layerから、レイヤー全体の情報を管理しているlayer_tree_hostを取得
+     // layer_tree_hostはすべてのレイヤーを木構造で管理している
+     for (auto* layer : *root_layer->layer_tree_host()) {
++      ImageEncoding encoding{webp_quality, qualities, {}, {}};
++      auto tracking = cc::TrackSkpImageOrigins(
++          qualities ? &encoding.origins : nullptr);
+       sk_sp<const SkPicture> picture = layer->GetPicture();
+       if (!picture) {
+         continue;
+@@ -226,9 +296,13 @@
+             layer->ScreenSpaceTransform().InverseMapRect(screen_rect);
+         if (visible_layer_rect) {
+           // GetPictureForRectでは実際に切り取り作業を行う関数を作った
++          cc::SkpImageOrigins full_origins = std::move(encoding.origins);
++          encoding.origins.clear();
+           if (auto clipped_picture =
+                   layer->GetPictureForRect(*visible_layer_rect)) {
+             picture = std::move(clipped_picture);
++          } else {
++            encoding.origins = std::move(full_origins);
+           }
+         }
+       }
+@@ -249,19 +323,9 @@
+       SkSerialProcs procs{
+           // 画像データのWebP化（不可逆）
+           .fImageProc = [](SkImage* img, void* context) -> SkSerialReturnType {
+-            // 画像のエンコード
+-            SkWebpEncoder::Options options;
+-            // WebP化の設定
+-            options.fCompression = SkWebpEncoder::Compression::kLossy;
+-            // 画質の設定
+-            options.fQuality = *static_cast<float*>(context);
+-            if (auto webp = SkWebpEncoder::Encode(nullptr, img, options);
+-                webp && !webp->isEmpty()) {
+-              return webp;
+-            }
+-            return skia::EncodePngAsSkData(nullptr, img);
++            return static_cast<ImageEncoding*>(context)->Encode(img);
+           },
+-          .fImageCtx = &webp_quality,
++          .fImageCtx = &encoding,
+           // フォント削除処理の追加(メンバを記述しない場合は、デフォルトでフォントを追加する)
+           .fTypefaceProc = [](SkTypeface* typeface,
+                               void*) -> SkSerialReturnType {
+@@ -293,6 +357,9 @@
+       bounds.Append(picture->cullRect().bottom());
+       base::DictValue entry;
+       entry.Set("file", filename);
++      if (qualities) {
++        entry.Set("images", std::move(encoding.images));
++      }
+       entry.Set("layerId", base::NumberToString(layer->id()));
+       entry.Set("sizeBytes", static_cast<double>(data->size()));
+       entry.Set("bounds", std::move(bounds));
+@@ -778,6 +845,7 @@
+                  &GpuBenchmarking::SetNeedsDisplayOnAllLayers)
+       .SetMethod("setRasterizeOnlyVisibleContent",
+                  &GpuBenchmarking::SetRasterizeOnlyVisibleContent)
++      .SetMethod("getPaintImageId", &GpuBenchmarking::GetPaintImageId)
+       .SetMethod("printToSkPicture", &GpuBenchmarking::PrintToSkPicture)
+       .SetMethod("printPagesToSkPictures",
+                  &GpuBenchmarking::PrintPagesToSkPictures)
+@@ -893,6 +961,19 @@
+ 
+ // viewport_only引数の追加
+ // SKPファイルの抽出関数
++void GpuBenchmarking::GetPaintImageId(gin::Arguments* args) {
++  v8::Local<v8::Value> value;
++  if (!GetArg(args, &value)) {
++    return;
++  }
++  auto id = blink::GetPaintImageId(args->isolate(), value);
++  if (id) {
++    args->Return(base::NumberToString(*id));
++  } else {
++    args->Return<v8::Local<v8::Value>>(v8::Null(args->isolate()));
++  }
++}
++
+ void GpuBenchmarking::PrintToSkPicture(v8::Isolate* isolate,
+                                        const std::string& dirname,
+                                        bool viewport_only,
+@@ -904,6 +985,32 @@
+   if (!std::isfinite(webp_quality) || webp_quality < 0 || webp_quality > 100) {
+     args->ThrowTypeError("WebP quality must be between 0 and 100");
+     return;
++  }
++
++  v8::Local<v8::Value> settings;
++  if (!GetOptionalArg(args, &settings)) {
++    return;
++  }
++  std::optional<ImageQualities> qualities;
++  if (!settings.IsEmpty()) {
++    auto value = V8ValueConverter::Create()->FromV8Value(
++        settings, isolate->GetCurrentContext());
++    if (!value || !value->is_dict()) {
++      args->ThrowTypeError("Expected a map of paint image IDs to WebP quality");
++      return;
++    }
++    qualities.emplace();
++    for (const auto [key, item] : value->GetDict()) {
++      int64_t id;
++      auto quality = item.GetIfDouble();
++      if (!base::StringToInt64(key, &id) ||
++          (!item.is_none() && (!quality || !std::isfinite(*quality) ||
++                               *quality < 0 || *quality > 100))) {
++        args->ThrowTypeError("Invalid paint image ID or WebP quality");
++        return;
++      }
++      qualities->emplace(id, quality);
++    }
+   }
+ 
+   GpuBenchmarkingContext context(render_frame_.get());
+@@ -927,7 +1034,8 @@
+   SkPictureSerializer serializer(dirpath);
+   // Serializeは実際にSKPを取り出す処理内容
+   if (!serializer.Serialize(root_layer, viewport_only,
+-                            static_cast<float>(webp_quality))) {
++                            static_cast<float>(webp_quality),
++                            qualities ? &*qualities : nullptr)) {
+     isolate->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
+         isolate, "SKP or layer metadata export failed")));
+   }
