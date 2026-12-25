@@ -18,7 +18,8 @@
     "format:check": "prettier . --check",
     "fix": "prettier . --write",
     "dev": "npm run build-server && node dist/server/index.js",
-    "measure:lcp-networkidle2": "node evaluation/measure-lcp-networkidle2.mjs"
+    "measure:lcp-networkidle2": "node evaluation/measure-lcp-networkidle2.mjs",
+    "measure:brave": "node evaluation/measure-brave.mjs"
   },
   "repository": {
     "type": "git",
