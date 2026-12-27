@@ -7,6 +7,7 @@ import { KnownDevices } from "puppeteer-core";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
 import { WebSocket, WebSocketServer } from "ws";
 import { captureSkp, validateWebpQuality } from "./capture-skp.js";
+import { compress, selectCompression, type Compression } from "./compression.js";
 import { launchBraveWithShields } from "./launch-brave.js";
 import { openLcpRepository } from "./lcp-repository.js";
 import { canCaptureResponse, installLcpNotifications, navigateForCapture } from "./navigate-for-capture.js";
@@ -29,6 +30,7 @@ const publicDirectory = resolve(import.meta.dirname, "../../public");
 app.use(express.static(publicDirectory));
 const clientDirectory = resolve(import.meta.dirname, "../client");
 app.use("/client", express.static(clientDirectory));
+app.use("/brotli", express.static(resolve(import.meta.dirname, "../../node_modules/brotli-dec-wasm")));
 const canvasKitDirectory = resolve(
   import.meta.dirname,
   "../../node_modules/canvaskit-wasm/bin",
@@ -93,6 +95,7 @@ server.once("close", () => {
 });
 
 wss.on("connection", (ws) => {
+  const connection = new AbortController();
   let context: BrowserContext | undefined;
   let page: Page | undefined;
   let capturing = false;
@@ -100,6 +103,8 @@ wss.on("connection", (ws) => {
     requestId: string;
     url: string;
     archiveBytes: number;
+    compression: Compression;
+    measuredCompression: boolean;
     server: Record<string, number>;
     captureReason: "lcp" | "networkidle2";
   } | undefined;
@@ -128,6 +133,7 @@ wss.on("connection", (ws) => {
 
   ws.on("error", console.error);
   ws.once("close", () => {
+    connection.abort();
     logMissingClientTiming();
     void releasePage();
   });
@@ -183,6 +189,8 @@ wss.on("connection", (ws) => {
         throw new Error("未対応の要求です");
       }
 
+      // selectCompression が候補ごとの応答を受け取る。
+      if (request.action === "report-compression") return;
       if (request.action === "report-timing") {
         const pending = pendingTiming;
         if (!pending || !("requestId" in request) || request.requestId !== pending.requestId) {
@@ -191,7 +199,7 @@ wss.on("connection", (ws) => {
         const client: Record<string, number> = {};
         for (const key of [
           "requestToReceiveMs", "requestToDrawEndMs",
-          "archivePreparationMs", "deserializeMs", "drawAndCompositeMs",
+          "decompressMs", "archivePreparationMs", "deserializeMs", "drawAndCompositeMs",
         ] as const) {
           if (key in request) {
             const value: unknown = (request as Record<string, unknown>)[key];
@@ -204,7 +212,7 @@ wss.on("connection", (ws) => {
         const serverElapsedMs = pending.server.requestToArchiveReadyMs;
         // 端末の時計を同期せず、両端で得られた経過時間の差を取る。
         const roundTripTransferResidualMs =
-          requestToReceiveMs !== undefined && serverElapsedMs !== undefined
+          !pending.measuredCompression && requestToReceiveMs !== undefined && serverElapsedMs !== undefined
             ? requestToReceiveMs - serverElapsedMs
             : undefined;
         console.info(JSON.stringify({
@@ -220,10 +228,14 @@ wss.on("connection", (ws) => {
         return;
       }
 
-      if (request.action !== "navigate" || !("url" in request) || typeof request.url !== "string") {
+      if ((request.action !== "navigate" && request.action !== "preload") ||
+          !("url" in request) || typeof request.url !== "string") {
         throw new Error("未対応の要求です");
       }
       url = request.url;
+      const clientId = "clientId" in request && typeof request.clientId === "string"
+        ? request.clientId : "default";
+      const quality = String(webpQuality ?? "auto");
       if ("requestId" in request && typeof request.requestId === "string") {
         requestId = request.requestId;
       }
@@ -249,6 +261,11 @@ wss.on("connection", (ws) => {
         ? lcpRepository.findImageQualities(destination.href)
         : undefined;
       const measure = webpQuality === undefined && imageQualities === undefined;
+      const saved = lcpRepository.findCompression(destination.href, clientId, quality);
+      if (request.action === "preload" && profile && !measure && saved) {
+        ws.send(JSON.stringify({ type: "cached" }));
+        return;
+      }
       const savedXPath = measure ? undefined : profile?.xpath;
       const navigationStartedAt = performance.now();
       timings.serverRequestMs = navigationStartedAt - receivedAt;
@@ -296,17 +313,37 @@ wss.on("connection", (ws) => {
           ? (profiles) => lcpRepository.saveMeasurements(destination.href, profiles)
           : undefined,
       );
-      //zstdファイルをバイナリで送信する
+      // WebPの品質を反映した同じtarを全候補で使う。
       const archiveReadStartedAt = performance.now();
-      const archive = await readFile(archivePath);
-      const archiveReadyAt = performance.now();
-      timings.archiveReadMs = archiveReadyAt - archiveReadStartedAt;
-      timings.requestToArchiveReadyMs = archiveReadyAt - receivedAt;
-      if (ws.readyState === WebSocket.OPEN) {
-        if (requestId) {
-          pendingTiming = { requestId, url, archiveBytes: archive.byteLength, server: timings, captureReason: reason };
-        }
-        ws.send(archive, { binary: true });
+      const tar = await readFile(archivePath);
+      timings.archiveReadMs = performance.now() - archiveReadStartedAt;
+      if (ws.readyState !== WebSocket.OPEN) return;
+
+      let compression: Compression;
+      let archiveBytes: number;
+      if (saved) {
+        const startedAt = performance.now();
+        const archive = await compress(tar, saved);
+        timings.compressMs = performance.now() - startedAt;
+        timings.requestToArchiveReadyMs = performance.now() - receivedAt;
+        compression = saved;
+        archiveBytes = archive.length;
+        ws.send(JSON.stringify({ type: "archive", ...saved }));
+        ws.send(archive);
+      } else {
+        const startedAt = performance.now();
+        const result = await selectCompression(ws, tar, connection.signal);
+        timings.compressionSelectionMs = performance.now() - startedAt;
+        compression = result.selected;
+        archiveBytes = result.archiveBytes;
+        lcpRepository.saveCompression(destination.href, clientId, quality, compression);
+        ws.send(JSON.stringify({ type: "selected", ...compression }));
+      }
+      if (requestId) {
+        pendingTiming = {
+          requestId, url, archiveBytes, compression, measuredCompression: !saved,
+          server: timings, captureReason: reason,
+        };
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "SKPファイルの取得に失敗しました";

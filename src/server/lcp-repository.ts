@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { LcpCandidate } from "./page-lcp.js";
 import { validateWebpQuality, type ImageQualities } from "./capture-skp.js";
 import type { ImageProfile } from "./webp-quality.js";
+import type { Compression } from "./compression.js";
 
 interface LcpProfile {
   xpath: string | null;
@@ -10,6 +11,14 @@ interface LcpProfile {
 export function openLcpRepository(filename: string) {
   const db = new DatabaseSync(filename);
   db.exec(`
+    CREATE TABLE IF NOT EXISTS compression_profiles (
+      url TEXT NOT NULL,
+      client_id TEXT NOT NULL,
+      webp_quality TEXT NOT NULL,
+      format TEXT NOT NULL,
+      level INTEGER NOT NULL,
+      PRIMARY KEY (url, client_id, webp_quality)
+    );
     CREATE TABLE IF NOT EXISTS lcp_profiles (
       url TEXT PRIMARY KEY,
       final_url TEXT NOT NULL,
@@ -46,6 +55,14 @@ export function openLcpRepository(filename: string) {
     db.exec("ALTER TABLE image_webp_runs ADD COLUMN includes_backgrounds INTEGER NOT NULL DEFAULT 0");
   }
   const find = db.prepare("SELECT xpath FROM lcp_profiles WHERE url = ?");
+  const findCompression = db.prepare(`
+    SELECT format, level FROM compression_profiles
+    WHERE url = ? AND client_id = ? AND webp_quality = ?
+  `);
+  const saveCompression = db.prepare(`
+    INSERT OR IGNORE INTO compression_profiles (url, client_id, webp_quality, format, level)
+    VALUES (?, ?, ?, ?, ?)
+  `);
   const findImages = db.prepare("SELECT xpath, quality FROM image_webp_profiles WHERE url = ?");
   const findRun = db.prepare("SELECT includes_backgrounds FROM image_webp_runs WHERE url = ?");
   const startRun = db.prepare(`
@@ -71,6 +88,12 @@ export function openLcpRepository(filename: string) {
   `);
 
   return {
+    findCompression(url: string, clientId: string, quality: string): Compression | undefined {
+      return findCompression.get(url, clientId, quality) as Compression | undefined;
+    },
+    saveCompression(url: string, clientId: string, quality: string, selected: Compression): void {
+      saveCompression.run(url, clientId, quality, selected.format, selected.level);
+    },
     findImageQualities(url: string): ImageQualities | undefined {
       const run = findRun.get(url);
       if (run?.includes_backgrounds === 0) return undefined;

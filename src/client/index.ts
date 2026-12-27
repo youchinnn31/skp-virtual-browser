@@ -1,5 +1,7 @@
 import type { Surface } from "canvaskit-wasm";
-import { decompressZstd, initializeZstd, readTarFiles } from "./skp-archive.js";
+// import { decompressZstd, initializeZstd } from "./skp-archive.js";
+import brotli from "/brotli/index.js";
+import { decompressArchive, readTarFiles } from "./skp-archive.js";
 type Preview = {
   canvasKit: PatchedCanvasKit;
   surface: Surface;
@@ -60,7 +62,7 @@ if (
 
 let preview: Preview | null = null;
 
-// WebSocket接続後にCanvasKit、フォント、zstdを準備する。
+// 解凍時間の計測前にBrotliを初期化する。
 async function initializePreview(): Promise<Preview> {
   const [canvasKit, fonts] = await Promise.all([
     CanvasKitInit({
@@ -79,7 +81,8 @@ async function initializePreview(): Promise<Preview> {
         return new Uint8Array(fontBuffer);
       }),
     ),
-    initializeZstd(),
+    // initializeZstd(),
+    brotli,
   ]);
   canvasKit.SetPictureFonts(fonts);
   //GPU描画
@@ -102,14 +105,25 @@ const fontUrls = [
 ];
 
 let skpSocket: WebSocket | null = null;
+let preloadSocket: WebSocket | undefined;
 
-type SkpRequest = { action: "navigate"; url: string };
+function createId(): string {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) =>
+    value.toString(16).padStart(8, "0"),
+  ).join("");
+}
+
+const clientId = localStorage.getItem("skpClientId") ?? createId();
+localStorage.setItem("skpClientId", clientId);
+
+type SkpRequest = { action: "navigate" | "preload"; url: string };
 type SkpTiming = {
   requestId: string;
   sentAt?: number;
   receivedAt?: number;
   drawEndedAt?: number;
   archivePreparationMs?: number;
+  decompressMs?: number;
   deserializeMs?: number;
   drawAndCompositeMs?: number;
 };
@@ -125,9 +139,10 @@ const updateNavigateButton = (): void => {
 
 const prepareConnectedPreview = async (): Promise<void> => {
   if (preview === null) {
-    status.textContent = "CanvasKit、フォント、zstdを初期化中";
+    status.textContent = "CanvasKit、フォント、Brotliを初期化中";
     try {
       preview = await initializePreview();
+      void preloadSites();
       if (skpSocket?.readyState === WebSocket.OPEN) {
         status.textContent = serverReady ? "URLを入力してください" : "サーバーの準備中";
       }
@@ -139,23 +154,23 @@ const prepareConnectedPreview = async (): Promise<void> => {
   updateNavigateButton();
 };
 
-//WS接続を試す
+function openSkpSocket(): WebSocket {
+  const url = new URL("/ws/skp", window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  return ws;
+}
+
 const connectSkpSocket = (): WebSocket => {
   //未接続の場合接続する
   if (
     skpSocket?.readyState !== WebSocket.OPEN &&
     skpSocket?.readyState !== WebSocket.CONNECTING
   ) {
-    //新しくオブジェクトを作成する
-    //現在のURLと連結する
-    //現在のURLの右側に連結する
-    const url = new URL("/ws/skp", window.location.href);
-    url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    //urlへの接続を開始
     serverReady = false;
-    const ws = new WebSocket(url);
+    const ws = openSkpSocket();
     skpSocket = ws;
-    ws.binaryType = "arraybuffer";
     ws.addEventListener("open", () => {
       if (preview === null) void prepareConnectedPreview();
       else status.textContent = "サーバーの準備中";
@@ -187,48 +202,79 @@ const connectSkpSocket = (): WebSocket => {
 async function receiveSkpArchive(
   request: SkpRequest,
   timing: SkpTiming,
-): Promise<ArrayBuffer> {
-  //WSの接続を試す
-  const ws = connectSkpSocket();
+  ws: WebSocket,
+): Promise<Uint8Array> {
   const listeners = new AbortController();
   const options = { once: true, signal: listeners.signal };
 
   let responseReceived = false;
 
   try {
-    return await new Promise<ArrayBuffer>((resolve, reject) => {
-      //データの受け取り時
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      let header: { type: "candidate" | "archive"; format: string } | undefined;
+      let candidate: Uint8Array | undefined;
+      let bestTar: Uint8Array | undefined;
+      const results: object[] = [];
+
       ws.addEventListener(
         "message",
-        (event) => {
-          const receivedAt = performance.now();
-          //SKPの受信
-          if (event.data instanceof ArrayBuffer) {
-            responseReceived = true;
-            timing.receivedAt = receivedAt;
-            resolve(event.data);
-            return;
-          }
-
-          //エラーメッセージの受け取り
+        async (event) => {
           try {
-            const response: unknown = JSON.parse(String(event.data));
-            if (typeof response === "object" && response !== null && "type" in response) {
-              if (response.type === "error" && "message" in response &&
-                  typeof response.message === "string") {
+            if (event.data instanceof ArrayBuffer && header) {
+              const receivedAt = performance.now();
+              const tar = await decompressArchive(header.format, event.data);
+              const decompressMs = performance.now() - receivedAt;
+              if (header.type === "archive") {
                 responseReceived = true;
-                reject(new Error(response.message));
-                return;
+                timing.receivedAt = receivedAt;
+                timing.decompressMs = decompressMs;
+                resolve(tar);
+              } else {
+                candidate = tar;
+                ws.send(JSON.stringify({ action: "report-compression", decompressMs }));
               }
+              header = undefined;
+              return;
             }
-          } catch {
-            reject(new Error("サーバーの応答をJSONとして読み取れませんでした"));
-            return;
-          }
 
-          reject(new Error("サーバーから不正な応答を受信しました"));
+            const response = JSON.parse(event.data);
+            if (response.type === "ready" && request.action === "preload") {
+              sendRequest();
+            } else if (response.type === "cached" && request.action === "preload") {
+              responseReceived = true;
+              resolve(new Uint8Array());
+            } else if (response.type === "candidate" || response.type === "archive") {
+              header = response;
+              if (response.type === "candidate" && request.action === "navigate") {
+                status!.textContent = `圧縮比較 ${results.length + 1}/42 ${response.format} レベル ${response.level}`;
+              }
+            } else if (response.type === "result" && candidate) {
+              results.push(response);
+              // 最短のtarだけを残し、選定後の再送を省く。
+              if (response.best) {
+                bestTar = candidate;
+                timing.decompressMs = response.decompressMs;
+              }
+              candidate = undefined;
+            } else if (response.type === "selected" && bestTar) {
+              console.table(results, [
+                "format", "level", "bytes", "compressMs", "transferMs", "decompressMs", "totalMs",
+              ]);
+              console.info("採用した圧縮設定", response.format, response.level);
+              responseReceived = true;
+              timing.receivedAt = performance.now();
+              resolve(bestTar);
+            } else if (response.type === "error") {
+              responseReceived = true;
+              reject(new Error(response.message));
+            } else {
+              reject(new Error("サーバーから不正な応答を受信しました"));
+            }
+          } catch (error) {
+            reject(error);
+          }
         },
-        options,
+        { signal: listeners.signal },
       );
 
       //接続がエラーによって閉じられた場合
@@ -252,7 +298,8 @@ async function receiveSkpArchive(
       //SKP要求の処理
       const sendRequest = () => {
         try {
-          const message = JSON.stringify({ ...request, requestId: timing.requestId });
+          const requestId = request.action === "navigate" ? timing.requestId : undefined;
+          const message = JSON.stringify({ ...request, clientId, requestId });
           timing.sentAt = performance.now();
           ws.send(message);
         } catch (error) {
@@ -260,16 +307,8 @@ async function receiveSkpArchive(
         }
       };
 
-      //既に接続が確立している場合
-      if (ws.readyState === WebSocket.OPEN) {
-        //SKPの要求
-        sendRequest();
-      } else {
-      //今接続を確立した場合
-        //WSの接続
-        //その後SKPの要求
-        ws.addEventListener("open", sendRequest, options);
-      }
+      // 事前計測用の新しい接続では、サーバーのreadyを待つ。
+      if (ws.readyState === WebSocket.OPEN) sendRequest();
     });
   } catch (error) {
     if (!responseReceived) {
@@ -285,24 +324,41 @@ async function receiveSkpArchive(
   }
 }
 
+// ?preload=https://example.com/&preload=https://example.org/
+async function preloadSites(): Promise<void> {
+  const urls = new URLSearchParams(location.search).getAll("preload");
+  if (!urls.length) return;
+  const ws = openSkpSocket();
+  preloadSocket = ws;
+  try {
+    for (const url of urls) {
+      await receiveSkpArchive({ action: "preload", url }, { requestId: createId() }, ws);
+    }
+  } catch (error) {
+    if (preloadSocket === ws) console.warn("事前計測に失敗しました", error);
+  } finally {
+    ws.close();
+    preloadSocket = undefined;
+  }
+}
+
 const receiveSkp = async (request: SkpRequest): Promise<void> => {
   const currentPreview = preview;
   if (receiving || currentPreview === null) return;
+  preloadSocket?.close();
+  preloadSocket = undefined;
   receiving = true;
   updateNavigateButton();
   status.textContent = "受信中";
 
   const timing: SkpTiming = {
-    requestId: Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) =>
-      value.toString(16).padStart(8, "0"),
-    ).join(""),
+    requestId: createId(),
   };
   let failure: string | undefined;
 
   try {
-    const zstdFile = await receiveSkpArchive(request, timing);
+    const tar = await receiveSkpArchive(request, timing, connectSkpSocket());
     const preparationStartedAt = performance.now();
-    const tar = decompressZstd(zstdFile);
 
     const files = readTarFiles(tar);
 
@@ -346,6 +402,7 @@ const receiveSkp = async (request: SkpRequest): Promise<void> => {
           requestId: timing.requestId,
           failure,
           requestToReceiveMs,
+          decompressMs: timing.decompressMs,
           archivePreparationMs: timing.archivePreparationMs,
           deserializeMs: timing.deserializeMs,
           drawAndCompositeMs: timing.drawAndCompositeMs,

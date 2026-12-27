@@ -5,7 +5,7 @@ import { compressSkp } from "./compress.js";
 import { measureImages, selectQuality, type ImageProfile } from "./webp-quality.js";
 
 export type ImageQualities = Readonly<Record<string, number | null>>;
-type CaptureTimings = { skpAcquisitionMs?: number; tarZstdMs?: number; webpMeasurementMs?: number };
+type CaptureTimings = { skpAcquisitionMs?: number; tarMs?: number; webpMeasurementMs?: number };
 
 interface GpuBenchmarking {
   getPaintImageId(image: HTMLImageElement): string | null;
@@ -133,11 +133,11 @@ export async function captureSkp(
     }
   }
 
-  const compressionStartedAt = performance.now();
-  if (timings) timings.skpAcquisitionMs = compressionStartedAt - acquisitionStartedAt;
+  const tarStartedAt = performance.now();
+  if (timings) timings.skpAcquisitionMs = tarStartedAt - acquisitionStartedAt;
 
   const archivePath = await compressSkp(outputDirectory);
-  if (timings) timings.tarZstdMs = performance.now() - compressionStartedAt;
+  if (timings) timings.tarMs = performance.now() - tarStartedAt;
   if (profiles) onMeasured?.(profiles);
   return archivePath;
 }

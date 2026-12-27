@@ -1,3 +1,19 @@
+import brotli from "/brotli/index.js";
+
+export async function decompressArchive(format: string, data: ArrayBuffer) {
+  // return decompressZstd(data);
+  if (format === "brotli") {
+    const decoder = await brotli;
+    return decoder.decompress(new Uint8Array(data));
+  }
+  if (format !== "gzip" && format !== "deflate" && format !== "deflate-raw") {
+    throw new Error("未対応の圧縮形式です");
+  }
+  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream(format));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/*
 import { init, decompress } from "/vendor/zstd.mjs";
 
 let initialization: Promise<void> | undefined;
@@ -13,8 +29,9 @@ export function initializeZstd(): Promise<void> {
 export function decompressZstd(compressed: ArrayBuffer): Uint8Array {
   return decompress(new Uint8Array(compressed));
 }
+*/
 
-//解凍したTarバイナリからファイルを取り出す
+//tarからファイルを取り出す
 export function readTarFiles(tar: Uint8Array): Map<string, Uint8Array> {
   const files = new Map<string, Uint8Array>();
   const decorder = new TextDecoder();

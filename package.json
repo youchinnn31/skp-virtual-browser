@@ -45,6 +45,7 @@
   },
   "dependencies": {
     "@bokuweb/zstd-wasm": "^0.0.28",
+    "brotli-dec-wasm": "^2.3.2",
     "bytecut-ssimulacra2": "0.1.0",
     "canvaskit-wasm": "0.42.0",
     "express": "^5.3.0",

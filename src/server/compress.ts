@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { createZstdCompress, constants } from "node:zlib";
+// import { createZstdCompress, constants } from "node:zlib";
 import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 //一つのレイヤー情報の型定義
@@ -53,13 +53,16 @@ export async function compressSkp(outputDirectory: string): Promise<string> {
     throw new Error("レイヤー情報が正しくありません");
   }
 
-  const compressedPath = join(outputDirectory, "layers.tar.zst");
-  const temporaryPath = `${compressedPath}.${randomUUID()}.tmp`;
+  // const archivePath = join(outputDirectory, "layers.tar.zst");
+  const archivePath = join(outputDirectory, "layers.tar");
+  const temporaryPath = `${archivePath}.${randomUUID()}.tmp`;
+  /*
   const zstd = createZstdCompress({
     params: {
       [constants.ZSTD_c_compressionLevel]: 3,
     },
   });
+  */
   const tar = spawn(
     "tar",
     [
@@ -82,14 +85,15 @@ export async function compressSkp(outputDirectory: string): Promise<string> {
   });
 
   try {
-    const [tarResult, compressionResult] = await Promise.allSettled([
+    const [tarResult, writeResult] = await Promise.allSettled([
       tarFinished,
-      pipeline(tar.stdout, zstd, createWriteStream(temporaryPath)),
+      // pipeline(tar.stdout, zstd, createWriteStream(temporaryPath)),
+      pipeline(tar.stdout, createWriteStream(temporaryPath)),
     ]);
     if (tarResult.status === "rejected") throw tarResult.reason;
-    if (compressionResult.status === "rejected") throw compressionResult.reason;
-    await rename(temporaryPath, compressedPath);
-    return compressedPath;
+    if (writeResult.status === "rejected") throw writeResult.reason;
+    await rename(temporaryPath, archivePath);
+    return archivePath;
   } finally {
     await rm(temporaryPath, { force: true });
   }

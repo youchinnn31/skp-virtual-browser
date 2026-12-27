@@ -20,7 +20,7 @@ if (BRAVE_PATH !== undefined && SKP_OUTPUT_PATH !== undefined) {
       waitUntil: "load",
     });
     const archivePath = await captureSkp(page, SKP_OUTPUT_PATH);
-    console.log(`圧縮完了 ${archivePath}`);
+    console.log(`tar作成完了 ${archivePath}`);
     await page.screenshot({
       path: `${SKP_OUTPUT_PATH}/screenshot.png`,
       fullPage: false,
