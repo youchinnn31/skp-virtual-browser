@@ -56,6 +56,7 @@ export async function measureImages(directory: string): Promise<ImageMeasurement
         let score = Infinity;
         for (const [index, color] of backgrounds.entries()) {
           const decoded = await decodeRgb(webp, color);
+          //SSIMULACRA2を使った評価
           score = Math.min(score, await pool.score(originals[index]!, decoded));
         }
         if (!Number.isFinite(score)) throw new Error("SSIMULACRA2の計測値が不正です");

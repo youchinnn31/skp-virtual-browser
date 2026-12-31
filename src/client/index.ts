@@ -50,12 +50,18 @@ const status = document.getElementById("status");
 const navigateForm = document.getElementById("navigate-form");
 const navigateUrl = document.getElementById("navigate-url");
 const navigateButton = document.getElementById("navigate-button");
+const evaluationButton = document.getElementById("evaluation-button");
+const evaluationStatus = document.getElementById("evaluation-status");
+const evaluationDownload = document.getElementById("evaluation-download");
 if (
   !(deleteButton instanceof HTMLButtonElement) ||
   !status ||
   !(navigateForm instanceof HTMLFormElement) ||
   !(navigateUrl instanceof HTMLInputElement) ||
-  !(navigateButton instanceof HTMLButtonElement)
+  !(navigateButton instanceof HTMLButtonElement) ||
+  !(evaluationButton instanceof HTMLButtonElement) ||
+  !evaluationStatus ||
+  !(evaluationDownload instanceof HTMLAnchorElement)
 ) {
   throw new Error("SKPプレビューに必要なHTML要素が見つかりません");
 }
@@ -123,19 +129,39 @@ type SkpTiming = {
   receivedAt?: number;
   drawEndedAt?: number;
   archivePreparationMs?: number;
-  decompressMs?: number;
   deserializeMs?: number;
   drawAndCompositeMs?: number;
 };
 let receiving = false;
 let serverReady = false;
+let evaluating = false;
 
-//URL送信ボタンの状態を更新する
-const updateNavigateButton = (): void => {
-  navigateButton.disabled =
-    receiving || !serverReady || preview === null ||
+const updateControls = (): void => {
+  const disabled =
+    receiving || evaluating || !serverReady || preview === null ||
     skpSocket?.readyState !== WebSocket.OPEN;
+  navigateButton.disabled = disabled;
+  evaluationButton.disabled = disabled;
+  deleteButton.disabled = receiving || evaluating;
 };
+
+function handleEvaluationMessage(message: Record<string, unknown>): void {
+  if (message.type === "evaluation-trial" && typeof message.url === "string") {
+    const trial = message.run === 0 ? "初回選定" : `再アクセス ${message.run}/${message.repeat}`;
+    evaluationStatus!.textContent = `URL ${message.index}/${message.count} / ${trial} / ${message.url}`;
+    void receiveSkp({ action: "navigate", url: message.url });
+  } else if (message.type === "evaluation-complete" && typeof message.download === "string") {
+    evaluating = false;
+    evaluationStatus!.textContent = `評価完了（${message.completed}回実施、失敗${message.failures}回）`;
+    evaluationDownload!.setAttribute("href", message.download);
+    evaluationDownload!.hidden = false;
+    updateControls();
+  } else if (message.type === "evaluation-error") {
+    evaluating = false;
+    evaluationStatus!.textContent = `評価失敗（${message.message}）`;
+    updateControls();
+  }
+}
 
 const prepareConnectedPreview = async (): Promise<void> => {
   if (preview === null) {
@@ -151,7 +177,7 @@ const prepareConnectedPreview = async (): Promise<void> => {
       status.textContent = `初期化失敗(${message})`;
     }
   }
-  updateNavigateButton();
+  updateControls();
 };
 
 function openSkpSocket(): WebSocket {
@@ -176,14 +202,16 @@ const connectSkpSocket = (): WebSocket => {
       else status.textContent = "サーバーの準備中";
     }, { once: true });
     ws.addEventListener("message", (event) => {
-      if (skpSocket !== ws || serverReady || typeof event.data !== "string") return;
+      if (skpSocket !== ws || typeof event.data !== "string" || (serverReady && (!evaluating || receiving))) return;
       const message: unknown = JSON.parse(event.data);
       if (typeof message !== "object" || message === null || !("type" in message)) return;
 
-      if (message.type === "ready") {
+      if (evaluating) {
+        handleEvaluationMessage(message as Record<string, unknown>);
+      } else if (message.type === "ready") {
         serverReady = true;
         if (preview !== null) status.textContent = "URLを入力してください";
-        updateNavigateButton();
+        updateControls();
       } else if (message.type === "error" && "message" in message &&
                  typeof message.message === "string") {
         status.textContent = `サーバーの準備失敗(${message.message})`;
@@ -192,7 +220,11 @@ const connectSkpSocket = (): WebSocket => {
     ws.addEventListener("close", () => {
       if (skpSocket !== ws) return;
       serverReady = false;
-      updateNavigateButton();
+      if (evaluating) {
+        evaluating = false;
+        evaluationStatus.textContent = "接続が切れたため評価を中断しました";
+      }
+      updateControls();
     }, { once: true });
   }
   return skpSocket;
@@ -211,29 +243,16 @@ async function receiveSkpArchive(
 
   try {
     return await new Promise<Uint8Array>((resolve, reject) => {
-      let header: { type: "candidate" | "archive"; format: string } | undefined;
-      let candidate: Uint8Array | undefined;
-      let bestTar: Uint8Array | undefined;
-      const results: object[] = [];
+      let format: string | undefined;
 
       ws.addEventListener(
         "message",
         async (event) => {
           try {
-            if (event.data instanceof ArrayBuffer && header) {
-              const receivedAt = performance.now();
-              const tar = await decompressArchive(header.format, event.data);
-              const decompressMs = performance.now() - receivedAt;
-              if (header.type === "archive") {
-                responseReceived = true;
-                timing.receivedAt = receivedAt;
-                timing.decompressMs = decompressMs;
-                resolve(tar);
-              } else {
-                candidate = tar;
-                ws.send(JSON.stringify({ action: "report-compression", decompressMs }));
-              }
-              header = undefined;
+            if (event.data instanceof ArrayBuffer && format) {
+              responseReceived = true;
+              timing.receivedAt = performance.now();
+              resolve(await decompressArchive(format, event.data));
               return;
             }
 
@@ -243,27 +262,8 @@ async function receiveSkpArchive(
             } else if (response.type === "cached" && request.action === "preload") {
               responseReceived = true;
               resolve(new Uint8Array());
-            } else if (response.type === "candidate" || response.type === "archive") {
-              header = response;
-              if (response.type === "candidate" && request.action === "navigate") {
-                status!.textContent = `圧縮比較 ${results.length + 1}/42 ${response.format} レベル ${response.level}`;
-              }
-            } else if (response.type === "result" && candidate) {
-              results.push(response);
-              // 最短のtarだけを残し、選定後の再送を省く。
-              if (response.best) {
-                bestTar = candidate;
-                timing.decompressMs = response.decompressMs;
-              }
-              candidate = undefined;
-            } else if (response.type === "selected" && bestTar) {
-              console.table(results, [
-                "format", "level", "bytes", "compressMs", "transferMs", "decompressMs", "totalMs",
-              ]);
-              console.info("採用した圧縮設定", response.format, response.level);
-              responseReceived = true;
-              timing.receivedAt = performance.now();
-              resolve(bestTar);
+            } else if (response.type === "archive" && typeof response.format === "string") {
+              format = response.format;
             } else if (response.type === "error") {
               responseReceived = true;
               reject(new Error(response.message));
@@ -312,9 +312,6 @@ async function receiveSkpArchive(
     });
   } catch (error) {
     if (!responseReceived) {
-      if (skpSocket === ws) {
-        skpSocket = null;
-      }
       ws.close();
     }
     throw error;
@@ -348,7 +345,7 @@ const receiveSkp = async (request: SkpRequest): Promise<void> => {
   preloadSocket?.close();
   preloadSocket = undefined;
   receiving = true;
-  updateNavigateButton();
+  updateControls();
   status.textContent = "受信中";
 
   const timing: SkpTiming = {
@@ -402,7 +399,6 @@ const receiveSkp = async (request: SkpRequest): Promise<void> => {
           requestId: timing.requestId,
           failure,
           requestToReceiveMs,
-          decompressMs: timing.decompressMs,
           archivePreparationMs: timing.archivePreparationMs,
           deserializeMs: timing.deserializeMs,
           drawAndCompositeMs: timing.drawAndCompositeMs,
@@ -416,7 +412,7 @@ const receiveSkp = async (request: SkpRequest): Promise<void> => {
       }
     }
     receiving = false;
-    updateNavigateButton();
+    updateControls();
   }
 };
 
@@ -427,6 +423,17 @@ navigateForm.addEventListener("submit", (event) => {
     action: "navigate",
     url: navigateUrl.value,
   });
+});
+
+evaluationButton.addEventListener("click", () => {
+  if (evaluationButton.disabled || !skpSocket) return;
+  preloadSocket?.close();
+  preloadSocket = undefined;
+  evaluating = true;
+  evaluationDownload.hidden = true;
+  evaluationStatus.textContent = "評価を準備中";
+  updateControls();
+  skpSocket.send(JSON.stringify({ action: "start-evaluation" }));
 });
 
 connectSkpSocket();

@@ -1,11 +1,18 @@
 import type { Page } from "puppeteer-core";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { compressSkp } from "./compress.js";
+import { compressSkp, type Layer } from "./compress.js";
 import { measureImages, selectQuality, type ImageProfile } from "./webp-quality.js";
 
 export type ImageQualities = Readonly<Record<string, number | null>>;
-type CaptureTimings = { skpAcquisitionMs?: number; tarMs?: number; webpMeasurementMs?: number };
+type CaptureTimings = {
+  skpAcquisitionMs?: number;
+  tarMs?: number;
+  webpMeasurementMs?: number;
+  matchedImages?: number;
+  missingImages?: number;
+  losslessImages?: number;
+};
 
 interface GpuBenchmarking {
   getPaintImageId(image: HTMLImageElement): string | null;
@@ -34,6 +41,7 @@ export async function captureSkp(
   webpQuality = 80,
   imageQualities?: ImageQualities,
   onMeasured?: (profiles: ImageProfile[]) => void,
+  onLayers?: (layers: Layer[]) => void,
 ): Promise<string> {
   validateWebpQuality(webpQuality);
   if (imageQualities) {
@@ -82,12 +90,21 @@ export async function captureSkp(
 
       // XPathは訪問間で保持し、描画用IDは書き出す直前に取得する。
       const byId: Record<string, number | null> = {};
+      let matchedImages = 0;
+      let missingImages = 0;
+      let losslessImages = 0;
       for (const [xpath, imageQuality] of Object.entries(qualitiesByXPath)) {
         const node = document.evaluate(
           xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null,
         ).singleNodeValue;
-        if (!(node instanceof Element)) continue;
-        for (const id of paintIds(node)) {
+        const ids = node instanceof Element ? paintIds(node) : [];
+        if (!ids.length) {
+          missingImages++;
+          continue;
+        }
+        matchedImages++;
+        if (imageQuality === null) losslessImages++;
+        for (const id of ids) {
           const previous = byId[id];
           byId[id] = previous === null || imageQuality === null
             ? null
@@ -95,6 +112,7 @@ export async function captureSkp(
         }
       }
       gpu.printToSkPicture(path, true, quality, byId);
+      return { matchedImages, missingImages, losslessImages };
     },
     outputDirectory,
     webpQuality,
@@ -103,7 +121,9 @@ export async function captureSkp(
   );
 
   let profiles: ImageProfile[] | undefined;
-  if (images) {
+  if (images && !Array.isArray(images)) {
+    if (timings) Object.assign(timings, images);
+  } else if (images) {
     const startedAt = performance.now();
     const directory = join(outputDirectory, "samples");
     const byId: Record<string, number | null> = {};
@@ -136,7 +156,7 @@ export async function captureSkp(
   const tarStartedAt = performance.now();
   if (timings) timings.skpAcquisitionMs = tarStartedAt - acquisitionStartedAt;
 
-  const archivePath = await compressSkp(outputDirectory);
+  const archivePath = await compressSkp(outputDirectory, onLayers);
   if (timings) timings.tarMs = performance.now() - tarStartedAt;
   if (profiles) onMeasured?.(profiles);
   return archivePath;

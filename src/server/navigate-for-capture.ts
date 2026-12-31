@@ -20,9 +20,10 @@ export async function navigateForCapture(
   page: Page,
   url: string,
   savedXPath?: string | null,
+  evaluate = false,
 ) {
   const navigationId = randomUUID();
-  const script = await page.evaluateOnNewDocument(observePageLcp, navigationId, Boolean(savedXPath));
+  const script = await page.evaluateOnNewDocument(observePageLcp, navigationId, Boolean(savedXPath), evaluate);
   const controller = new AbortController();
   const { promise: lcpMatch, resolve: resolveLcpMatch } = Promise.withResolvers<{
     response: HTTPResponse;
@@ -50,22 +51,39 @@ export async function navigateForCapture(
     });
   }
 
-  try {
-    const startedAt = performance.now();
-    const networkIdle = page.goto(url, {
-      waitUntil: "networkidle2",
-      timeout: 0,
-      signal: controller.signal,
-    }).then((response) => ({ response, reason: "networkidle2" as const }));
-    const ready = await Promise.race([networkIdle, lcpMatch]);
-    const candidate = ready.reason === "networkidle2"
-      ? await page.evaluate(finishPageLcp, navigationId)
-      : ready.candidate;
-    return { ...ready, candidate, startedAt };
-  } finally {
+  let observing = false;
+  async function cleanup() {
     controller.abort();
     lcpListeners.delete(page);
     page.off("response", rememberMainResponse);
     await page.removeScriptToEvaluateOnNewDocument(script.identifier).catch(() => {});
+  }
+
+  try {
+    const startedAt = performance.now();
+    const networkIdle = page.goto(url, {
+      waitUntil: "networkidle2",
+      timeout: evaluate ? page.getDefaultNavigationTimeout() : 0,
+      signal: controller.signal,
+    }).then((response) => ({ response, reason: "networkidle2" as const }));
+    const ready = await Promise.race([networkIdle, lcpMatch]);
+    const readyMs = performance.now() - startedAt;
+    if (ready.reason === "lcp" && evaluate) {
+      // SKP取得を先に進め、最大候補はnetworkidle2で回収する。
+      observing = true;
+      const observation = networkIdle.then(async () => ({
+        networkIdleMs: performance.now() - startedAt,
+        largest: await page.evaluate(finishPageLcp, navigationId),
+      })).catch((error: unknown) => ({
+        error: error instanceof Error ? error.message : String(error),
+      })).finally(cleanup);
+      return { ...ready, startedAt, readyMs, observation };
+    }
+    const candidate = ready.reason === "networkidle2"
+      ? await page.evaluate(finishPageLcp, navigationId)
+      : ready.candidate;
+    return { ...ready, candidate, startedAt, readyMs, observation: undefined };
+  } finally {
+    if (!observing) await cleanup();
   }
 }

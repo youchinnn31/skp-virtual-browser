@@ -1,3 +1,4 @@
+import { makeWorkbook } from "./workbook.mjs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -23,7 +24,6 @@ const sites = [
 ];
 
 const repeatCount = 5;
-const postIdleObservationMs = Number(process.env.POST_IDLE_OBSERVATION_MS ?? 2000);
 const navigationTimeoutMs = Number(process.env.NAVIGATION_TIMEOUT_MS ?? 120000);
 const outputPath = resolve(process.env.OUTPUT_XLSX ?? "lcp-networkidle2.xlsx");
 if (!process.env.BRAVE_PATH) {
@@ -79,7 +79,7 @@ function installLcpObserver(navigationId) {
   };
 }
 
-async function getMeasurement(page, url, profileXPath, activeTrial, observeAfterIdleMs = postIdleObservationMs) {
+async function getMeasurement(page, url, profileXPath, activeTrial) {
   const navigationId = crypto.randomUUID();
   const rememberResponse = (response) => {
     const request = response.request();
@@ -103,7 +103,6 @@ async function getMeasurement(page, url, profileXPath, activeTrial, observeAfter
     const idle = firstEvent.matched ? await navigationPromise : firstEvent;
     const networkIdleEpochMs = idle.epochMs;
     stage = "LCP計測データの取得";
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, observeAfterIdleMs));
     const pageData = await page.evaluate(() => {
       const measurement = window.__lcpMeasurement;
       if (!measurement) return null;
@@ -168,101 +167,6 @@ async function getMeasurement(page, url, profileXPath, activeTrial, observeAfter
   }
 }
 
-function escapeXml(value) {
-  return String(value).replace(/[<>&"']/g, (character) => ({
-    "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;",
-  })[character]);
-}
-
-function worksheet(rows) {
-  const body = rows.map((row, rowIndex) => {
-    const cells = row.map((value, columnIndex) => {
-      if (value === null || value === undefined || value === "") return "<c/>";
-      const ref = `${columnName(columnIndex + 1)}${rowIndex + 1}`;
-      if (typeof value === "number" && Number.isFinite(value)) {
-        return `<c r="${ref}"><v>${value}</v></c>`;
-      }
-      return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
-    }).join("");
-    return `<row r="${rowIndex + 1}">${cells}</row>`;
-  }).join("");
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`;
-}
-
-function columnName(number) {
-  let name = "";
-  while (number) {
-    number--;
-    name = String.fromCharCode(65 + number % 26) + name;
-    number = Math.floor(number / 26);
-  }
-  return name;
-}
-
-const crcTable = Array.from({ length: 256 }, (_, index) => {
-  let value = index;
-  for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-  return value >>> 0;
-});
-function crc32(buffer) {
-  let crc = 0xffffffff;
-  for (const byte of buffer) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
-}
-function zip(files) {
-  const localParts = [];
-  const centralParts = [];
-  let offset = 0;
-  for (const [filename, content] of files) {
-    const name = Buffer.from(filename);
-    const data = Buffer.from(content);
-    const crc = crc32(data);
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 6);
-    local.writeUInt16LE(0, 8);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(name.length, 26);
-    localParts.push(local, name, data);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0, 8);
-    central.writeUInt16LE(0, 10);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(name.length, 28);
-    central.writeUInt32LE(offset, 42);
-    centralParts.push(central, name);
-    offset += local.length + name.length + data.length;
-  }
-  const centralDirectory = Buffer.concat(centralParts);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(files.length, 8);
-  end.writeUInt16LE(files.length, 10);
-  end.writeUInt32LE(centralDirectory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...localParts, centralDirectory, end]);
-}
-
-function makeWorkbook(resultRows, summaryRows, historyRows) {
-  const sheets = [resultRows, summaryRows, historyRows].map(worksheet);
-  const files = [
-    ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`],
-    ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-    ["xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="計測結果" sheetId="1" r:id="rId1"/><sheet name="サイト別集計" sheetId="2" r:id="rId2"/><sheet name="LCP更新履歴" sheetId="3" r:id="rId3"/></sheets></workbook>`],
-    ["xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>`],
-    ...sheets.map((sheet, index) => [`xl/worksheets/sheet${index + 1}.xml`, sheet]),
-  ];
-  return zip(files);
-}
-
 function mean(values) {
   return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 }
@@ -283,7 +187,7 @@ try {
   for (const [siteName, url] of sites) {
     const context = await browser.createBrowserContext();
     // サイト内でCookieを共有し、計測ごとに新しいタブを使う。
-    async function measureTrial(profileXPath, observeAfterIdleMs) {
+    async function measureTrial(profileXPath) {
       const page = await context.newPage();
       try {
         const activeTrial = {};
@@ -299,7 +203,7 @@ try {
         await page.emulate(KnownDevices["Pixel 5"]);
         await page.setCacheEnabled(false);
         page.setDefaultNavigationTimeout(navigationTimeoutMs);
-        return await getMeasurement(page, url, profileXPath, activeTrial, observeAfterIdleMs);
+        return await getMeasurement(page, url, profileXPath, activeTrial);
       } finally {
         await page.close().catch(() => {});
       }
@@ -307,7 +211,7 @@ try {
 
     let registration;
     try {
-      registration = await measureTrial(null, 0);
+      registration = await measureTrial(null);
       const largest = registration.history.reduce((best, entry) =>
         !best || entry.size > best.size || (entry.size === best.size && entry.lcpMs >= best.lcpMs) ? entry : best, null);
       const xpath = largest?.xpath ?? null;
@@ -360,5 +264,5 @@ async function saveResults() {
     for (const update of item.history ?? []) historyRows.push(["再アクセス", item.siteName, item.url, item.run, update.update, update.lcpMs, update.lcpDetectedMs, update.xpath, update.element, update.size, item.networkIdleMs, item.finalLcpMs, item.savedXPath, item.error ? `${item.status}: ${item.error}` : item.status]);
   }
   await mkdir(dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, makeWorkbook(resultRows, summaryRows, historyRows));
+  await writeFile(outputPath, makeWorkbook({ 計測結果: resultRows, サイト別集計: summaryRows, LCP更新履歴: historyRows }));
 }

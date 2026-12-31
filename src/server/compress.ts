@@ -6,12 +6,19 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 //一つのレイヤー情報の型定義
-type Layer = {
+export type Layer = {
   bounds: number[];
   file: string;
   layerId: string;
   screenSpaceTransform: number[];
   sizeBytes: number;
+  images?: {
+    skImageId: string;
+    paintImageIds: string[];
+    format: string;
+    quality: number | null;
+    sizeBytes: number;
+  }[];
 };
 //オブジェクトがLayer型かどうか
 //layerを受け取り、関数内がtrueならLayer型として扱う
@@ -45,13 +52,14 @@ function hasLayers(data: unknown): data is { layers: unknown[] } {
   );
 }
 
-export async function compressSkp(outputDirectory: string): Promise<string> {
+export async function compressSkp(outputDirectory: string, onLayers?: (layers: Layer[]) => void): Promise<string> {
   const manifestName = "skp-layer-map.json";
   const file = await readFile(join(outputDirectory, manifestName), "utf8");
   const layerMap: unknown = JSON.parse(file);
   if (!hasLayers(layerMap) || !layerMap.layers.every(isLayer)) {
     throw new Error("レイヤー情報が正しくありません");
   }
+  onLayers?.(layerMap.layers);
 
   // const archivePath = join(outputDirectory, "layers.tar.zst");
   const archivePath = join(outputDirectory, "layers.tar");

@@ -4,7 +4,7 @@ import { validateWebpQuality, type ImageQualities } from "./capture-skp.js";
 import type { ImageProfile } from "./webp-quality.js";
 import type { Compression } from "./compression.js";
 
-interface LcpProfile {
+export interface LcpProfile {
   xpath: string | null;
 }
 
@@ -17,6 +17,7 @@ export function openLcpRepository(filename: string) {
       webp_quality TEXT NOT NULL,
       format TEXT NOT NULL,
       level INTEGER NOT NULL,
+      selection TEXT,
       PRIMARY KEY (url, client_id, webp_quality)
     );
     CREATE TABLE IF NOT EXISTS lcp_profiles (
@@ -54,14 +55,21 @@ export function openLcpRepository(filename: string) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('image_webp_runs') WHERE name = 'includes_backgrounds'").get()) {
     db.exec("ALTER TABLE image_webp_runs ADD COLUMN includes_backgrounds INTEGER NOT NULL DEFAULT 0");
   }
+  // 旧DBにある時間基準の圧縮条件は、次のアクセスでサイズ基準に更新する。
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('compression_profiles') WHERE name = 'selection'").get()) {
+    db.exec("ALTER TABLE compression_profiles ADD COLUMN selection TEXT");
+  }
   const find = db.prepare("SELECT xpath FROM lcp_profiles WHERE url = ?");
   const findCompression = db.prepare(`
     SELECT format, level FROM compression_profiles
-    WHERE url = ? AND client_id = ? AND webp_quality = ?
+    WHERE url = ? AND client_id = ? AND webp_quality = ? AND selection = 'size'
   `);
   const saveCompression = db.prepare(`
-    INSERT OR IGNORE INTO compression_profiles (url, client_id, webp_quality, format, level)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO compression_profiles (url, client_id, webp_quality, format, level, selection)
+    VALUES (?, ?, ?, ?, ?, 'size')
+    ON CONFLICT(url, client_id, webp_quality) DO UPDATE SET
+      format = excluded.format, level = excluded.level, selection = excluded.selection
+    WHERE compression_profiles.selection IS NOT 'size'
   `);
   const findImages = db.prepare("SELECT xpath, quality FROM image_webp_profiles WHERE url = ?");
   const findRun = db.prepare("SELECT includes_backgrounds FROM image_webp_runs WHERE url = ?");

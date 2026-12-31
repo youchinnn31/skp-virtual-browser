@@ -10,7 +10,7 @@ interface PageWindow extends Window {
 }
 
 // evaluateOnNewDocument で実行するため、ページ側で使う関数はここにまとめる。
-export function observePageLcp(navigationId: string, notify: boolean): void {
+export function observePageLcp(navigationId: string, notify: boolean, keepObserving = false): void {
   if (window !== window.top) return;
 
   const pageWindow = window as unknown as PageWindow;
@@ -48,7 +48,7 @@ export function observePageLcp(navigationId: string, notify: boolean): void {
     const candidates = collect(list.getEntries());
     if (notify) {
       void pageWindow.notifySkpLcp(navigationId, candidates).then((matched) => {
-        if (matched) pageWindow.finishSkpLcp?.(navigationId);
+        if (matched && !keepObserving) pageWindow.finishSkpLcp?.(navigationId);
       }).catch(() => {});
     }
   });
